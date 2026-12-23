@@ -1,0 +1,24 @@
+[tool.poetry]
+name = "spt-deploy-studio"
+version = "1.0.0"
+description = "SPT / SPTushonka 离线版与 Fika 局域网一键部署工具（PyQt6）"
+authors = ["SPT Deploy Studio <dev@example.com>"]
+readme = "README.md"
+packages = [{ include = "spt_deploy_studio" }]
+
+[tool.poetry.dependencies]
+python = ">=3.11,<3.16"
+PyQt6 = ">=6.7,<7.0"
+py7zr = ">=0.21,<1.0"
+
+[tool.poetry.group.dev.dependencies]
+pytest = ">=8.0,<9.0"
+pyinstaller = ">=6.10,<7.0"
+
+[tool.poetry.scripts]
+spt-deploy = "spt_deploy_studio.__main__:main"
+build-exe = "scripts.build_exe:main"
+
+[build-system]
+requires = ["poetry-core>=2.0.0"]
+build-backend = "poetry.core.masonry.api"

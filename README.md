@@ -1,0 +1,81 @@
+﻿# SPT Deploy Studio
+
+面向 **SPT / SPTushonka 5.0.0（EFT 1.3.5.1-48982）** 的现代化 PyQt6 桌面部署工具，支持：
+
+- **单机离线版一键部署**：选择客户端压缩包 + SPT 服务端压缩包 + 基础目录，自动在其下按客户端压缩包文件名建立版本子目录（如 `C:\EFT\1.3.5.1.48982`），解压、规范化目录、校验环境并生成启动说明；可选启用「单机版 Fika 配置 / 本地 Headless」（后端保持 `127.0.0.1`）。
+- **局域网版 Fika · 服务端 + Headless（PC A）**：自动写入局域网 IP 与 Headless 全部配置（`http.json`、`server.json`、`fika.jsonc` 的 `forceIp`/`amount`/`generate`/`aliases`、`Start_headless_*.ps1`、`HeadlessConfig.json`、无头副本启用 `Fika.Headless.dll`、生成 `Start_Headless.bat`），放行防火墙 6969 端口；无头副本用 NTFS 硬链接创建，几乎不占额外空间。
+- **局域网版 Fika · 客户端部署（PC B）**：解压客户端（可选附带启动器），把启动器后端地址指向远端服务器局域网 IP，不启用 Headless；**Fika 客户端插件为联机必需**（可填 Fika 模组包自动合并，或留空后自行运行官方 `Fika-Installer.exe`），部署后若未检测到 `Fika.Core.dll` 会给出明确警告。
+- **Fika 模组包 / 修复 DLL 自动装配**：支持把社区 Fika 3.0 包解压合并到 `BepInEx` 与 `SPT`，并安全替换 `Fika.Core.dll`（自动备份原文件）。
+- **环境检测与工具**：逐项检测 7-Zip / .NET 10 / ASP.NET Core 10，缺失项可直接打开官方下载页；列出本机 IPv4 并可一键填入/复制；「我是服务端 PC A / 我是客户端 PC B」明确区分 IP 含义，可对已部署目录只重新应用 IP 配置而无需重新解压。
+- **版本自动识别**：侧边栏根据所选客户端/服务端/Fika 压缩包名，以及已部署目录中的 `EscapeFromTarkov.exe` / `SPT.Server.exe` / `Fika.Core.dll` PE 版本资源与 SPT 配置，动态显示 EFT / SPT / Fika 版本与 build 号。
+
+## 目录结构
+
+```text
+spt-deploy-studio/
+├── pyproject.toml
+├── poetry.toml
+├── README.md
+├── spt_deploy_studio/
+│   ├── __init__.py
+│   ├── __main__.py          # 入口
+│   ├── constants.py
+│   ├── models.py
+│   ├── core/
+│   │   ├── archive.py       # 7-Zip / zip / py7zr 解压
+│   │   ├── config_patch.py  # JSON / JSONC 配置修改、备份、防火墙
+│   │   ├── deployer.py      # 部署流程编排
+│   │   ├── environment.py   # 环境检测
+│   │   └── report.py        # 部署说明生成
+│   └── ui/
+│       ├── theme.py         # 暗色现代化 QSS
+│       ├── widgets.py       # 自定义控件
+│       └── main_window.py   # 主窗口
+└── tests/
+```
+
+## 开发环境
+
+本项目使用 **Poetry** 管理依赖，建议在 **PyCharm** 中打开项目根目录并将解释器指向 `.venv`：
+
+```powershell
+poetry install
+poetry run spt-deploy
+poetry run pytest
+```
+
+## 打包为单文件 exe
+
+使用 **PyInstaller**（已集成在 dev 依赖与 `scripts/build_exe.py`，并配有图标 `assets/icon.ico`）：
+
+```powershell
+poetry run build-exe
+# 或 poetry run python scripts/build_exe.py
+```
+
+产物：`dist\SPTDeployStudio.exe`（单文件、无控制台窗口，双击即可运行，可发给没有 Python 环境的电脑）。构建参数保存在 `SPTDeployStudio.spec`，需要自定义图标或包含额外数据时可修改后执行：
+
+```powershell
+poetry run pyinstaller SPTDeployStudio.spec --noconfirm
+```
+
+> 单文件模式启动时会把内置资源解压到临时目录，首次启动约需 5~10 秒（之后更快）；打包脚本已排除 tkinter 以及 QtNetwork / QtQml / QtQuick / QtMultimedia / QtSql / QtWebEngine 等无用模块，并依靠 PyInstaller 自带 hook 收集 PyQt6 平台插件，最终体积约 **37 MB**。杀毒软件偶尔会误报 PyInstaller 打包的程序，属于常见现象，可添加信任。
+>
+> 已支持：`--onefile`（单文件）、`--windowed`（无控制台窗口）、自定义图标 `assets/icon.ico`。
+
+## 重要约定（来自社区安装帖）
+
+1. 部署路径必须为**纯英文 / ASCII**，不要包含中文；
+2. 需要安装最新 **.NET 10.0.X** 与 **ASP.NET 10.0.X** 运行库；
+3. 物理内存建议 ≥ 32GB，虚拟内存设为物理内存的 1~1.2 倍；
+4. 优先使用 7-Zip / WinRAR / Bandizip 解压，本工具会自动优先调用 7-Zip；
+5. 服务端与客户端的 SPT、Fika 版本（含 `Fika.Core.dll`）必须完全一致；
+6. 远程 Headless 是 Fika 官方推荐的高性能方案，Headless 端仅装 AI / 刷怪 / 明确支持无头的 Mod。
+
+## 参考资料
+
+- [SPT 5.0.0-48982 安装帖](https://sns.oddba.cn/article/FzQApPqjRDp)
+- [SPT-AKI 服务端与客户端分离部署](https://sns.oddba.cn/article/7O85JQvQxbO)
+- [SPT 5.0 48982 Fika 3.0 共享测试 Fix1.3](https://sns.oddba.cn/article/L8JeQz7J0vZ)
+- [Project Fika · Remote Headless Client](https://wiki.project-fika.com/advanced-features/headless-client/remote-headless-client)
+- [Project Fika · Server Configuration](https://wiki.project-fika.com/fika-configuration/server)

@@ -1,0 +1,30 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Poetry / venv
+.venv/
+.poetry/
+
+# PyInstaller build artifacts
+build/
+dist/
+build_exe.log
+*.spec.bak
+
+# IDE
+.idea/
+.vscode/
+
+# Local test / deployment outputs
+test_out/
+output/
+
+# Generated demo archives and placeholder binaries
+samples/*.zip
+samples/*.7z
+samples/*.rar
+samples/*.dll
+samples/*.exe

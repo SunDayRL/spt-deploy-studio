@@ -1,0 +1,992 @@
+"""主窗口：模式切换、表单、部署执行与日志。"""
+
+from __future__ import annotations
+
+import os
+import threading
+
+from PyQt6.QtCore import QSettings, Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from spt_deploy_studio.constants import (
+    APP_NAME,
+    APP_VERSION,
+    ARTICLE_FIKA_48982_URL,
+    ARTICLE_INSTALL_URL,
+    DOTNET_10_DOWNLOAD_URL,
+    SEVENZIP_DOWNLOAD_URL,
+    ARTICLE_SPLIT_URL,
+    DEFAULT_PORT,
+    FIKA_INSTALLER_RELEASE_URL,
+    ORG_NAME,
+    WIKI_REMOTE_HEADLESS_URL,
+    WIKI_SERVER_CONFIG_URL,
+)
+from spt_deploy_studio.core.deployer import DeployCallbacks, DeployResult, Deployer
+from spt_deploy_studio.core.environment import environment_summary
+from spt_deploy_studio.core.paths import resolve_target_dir
+from spt_deploy_studio.core.version_detect import (
+    detect_from_deployment,
+    detect_from_filename,
+    merge_versions,
+)
+from spt_deploy_studio.models import DeployConfig, Mode
+from spt_deploy_studio.ui.widgets import FieldCard, LogConsole, Sidebar, StepList, TitleBar
+
+
+class DeployWorker(QThread):
+    log_signal = pyqtSignal(str, str)
+    progress_signal = pyqtSignal(float, str)
+    step_signal = pyqtSignal(int, str)
+    finished_signal = pyqtSignal(object)
+
+    def __init__(self, config: DeployConfig, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.config = config
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def run(self) -> None:
+        cb = DeployCallbacks(
+            log=lambda msg, level="info": self.log_signal.emit(msg, level),
+            progress=lambda pct, label: self.progress_signal.emit(pct, label),
+            step=lambda idx, status: self.step_signal.emit(idx, status),
+            cancel_check=self._cancel.is_set,
+        )
+        result = Deployer(self.config, cb).run()
+        self.finished_signal.emit(result)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMinimumSize(1180, 760)
+        self.resize(1320, 840)
+        self.settings = QSettings(ORG_NAME, APP_NAME)
+        self.worker: DeployWorker | None = None
+
+        self._build_ui()
+        self._connect_signals()
+        self._load_settings()
+        self._refresh_environment()
+        self._on_nav_changed()
+
+    # ---------------- UI 构建 ----------------
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(8, 8, 8, 8)
+
+        root = QFrame()
+        root.setObjectName("root")
+        outer.addWidget(root)
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self.titlebar = TitleBar()
+        root_layout.addWidget(self.titlebar)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        root_layout.addLayout(body, 1)
+
+        self.sidebar = Sidebar()
+        body.addWidget(self.sidebar)
+
+        content = QFrame()
+        content.setObjectName("content")
+        body.addWidget(content, 1)
+        c_layout = QVBoxLayout(content)
+        c_layout.setContentsMargins(18, 14, 18, 14)
+        c_layout.setSpacing(12)
+
+        main_row = QHBoxLayout()
+        main_row.setSpacing(14)
+        c_layout.addLayout(main_row, 1)
+
+        self.pages = QStackedWidget()
+        self.pages.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.pages)
+        main_row.addWidget(scroll, 1)
+
+        self.step_list = StepList()
+        self.step_list.setFixedWidth(215)
+        main_row.addWidget(self.step_list)
+
+        # 底部操作栏
+        action_bar = QHBoxLayout()
+        action_bar.setSpacing(12)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setFixedHeight(14)
+        self.progress_label = QLabel("准备就绪")
+        self.progress_label.setObjectName("statusLabel")
+        self.progress_label.setMinimumWidth(280)
+        self.cancel_btn = QPushButton("取消")
+        self.cancel_btn.setObjectName("danger")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.setFixedWidth(84)
+        self.start_btn = QPushButton("开始部署")
+        self.start_btn.setObjectName("primary")
+        self.start_btn.setFixedWidth(140)
+        action_bar.addWidget(self.progress, 1)
+        action_bar.addWidget(self.progress_label)
+        action_bar.addWidget(self.cancel_btn)
+        action_bar.addWidget(self.start_btn)
+        c_layout.addLayout(action_bar)
+
+        self.log_console = LogConsole()
+        self.log_console.setFixedHeight(155)
+        c_layout.addWidget(self.log_console)
+
+        self.resolved_labels: dict[str, QLabel] = {}
+        self._build_pages()
+
+    def _add_target_card(self, layout: QVBoxLayout, key: str, card: FieldCard) -> None:
+        layout.addWidget(card)
+        label = QLabel("实际部署路径：基础路径 \\ <客户端压缩包文件名>")
+        label.setObjectName("hint")
+        label.setContentsMargins(16, 0, 0, 4)
+        layout.addWidget(label)
+        self.resolved_labels[key] = label
+
+    def _update_resolved_labels(self) -> None:
+        for key, target_card, client_card in (
+            ("standalone", self.t_standalone, self.c_standalone),
+            ("host", self.t_host, self.c_host),
+            ("client", self.t_client, self.c_client),
+        ):
+            label = self.resolved_labels.get(key)
+            if not label:
+                continue
+            base, client = target_card.value(), client_card.value()
+            if base and client:
+                label.setText(f"实际部署到：{resolve_target_dir(base, client)}（按客户端文件名区分版本）")
+            else:
+                label.setText("实际部署路径：基础路径 \\ <客户端压缩包文件名>")
+        self._update_sidebar_versions()
+
+    def _update_sidebar_versions(self) -> None:
+        idx = self.pages.currentIndex()
+        fika_enabled: bool | None = None
+        if idx == 0:
+            fika_enabled = self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked()
+            client, server = self.c_standalone.value(), self.s_standalone.value()
+            fika = self.fika_standalone.value() if fika_enabled else None
+            base = self.t_standalone.value()
+        elif idx == 1 and self.fika_subpages.currentIndex() == 0:
+            client, server, fika = self.c_host.value(), self.s_host.value(), self.fika_host.value()
+            base = self.t_host.value()
+            fika_enabled = True
+        elif idx == 1:
+            client, server, fika = self.c_client.value(), self.s_client.value(), self.fika_client.value()
+            base = self.t_client.value()
+            fika_enabled = True
+        else:
+            client, server, fika, base = None, None, None, self.reconf_target.value()
+
+        deployed = resolve_target_dir(base, client) if base and client else (base or None)
+        deployed_info = detect_from_deployment(deployed)
+        info = merge_versions(
+            detect_from_filename(client, kind="client"),
+            detect_from_filename(server, kind="server"),
+            detect_from_filename(fika, kind="fika"),
+            deployed_info,
+        )
+        # Fika 版本只认当前页显式选择的 Fika 包，避免从客户端/服务端文件名或旧部署目录误抓
+        if fika_enabled is None:
+            info.fika = deployed_info.fika
+        elif fika_enabled is False:
+            info.fika = ""
+        else:
+            info.fika = detect_from_filename(fika, kind="fika").fika
+        self.sidebar.set_version_info(info, fika_enabled=fika_enabled)
+
+    def _make_page(self, title: str, desc: str) -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 10, 6)
+        layout.setSpacing(12)
+        h = QHBoxLayout()
+        h.setSpacing(10)
+        t = QLabel(title)
+        t.setObjectName("pageTitle")
+        h.addWidget(t)
+        layout.addLayout(h)
+        d = QLabel(desc)
+        d.setObjectName("pageDesc")
+        d.setWordWrap(True)
+        layout.addWidget(d)
+        return page, layout
+
+    def _make_subpage(self) -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 2, 0, 6)
+        layout.setSpacing(12)
+        return page, layout
+
+    def _link(self, text: str, url: str) -> QLabel:
+        label = QLabel(f'<a href="{url}" style="text-decoration:none;color:#60a5fa">{text}</a>')
+        label.setObjectName("link")
+        label.setOpenExternalLinks(True)
+        label.setCursor(Qt.CursorShape.PointingHandCursor)
+        return label
+
+    def _section(self, parent_layout: QVBoxLayout, title: str) -> None:
+        label = QLabel(title)
+        label.setObjectName("sectionTitle")
+        parent_layout.addSpacing(2)
+        parent_layout.addWidget(label)
+
+    def _options_card(self, checks: list[tuple[str, str, bool]]) -> QFrame:
+        card = QFrame()
+        card.setObjectName("card")
+        layout = QHBoxLayout(card)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(22)
+        for key, text, default in checks:
+            cb = QCheckBox(text)
+            cb.setChecked(default)
+            cb.setObjectName(key)
+            layout.addWidget(cb)
+        layout.addStretch(1)
+        return card
+
+    def _build_pages(self) -> None:
+        ARCHIVE_FILTER = "压缩包 (*.zip *.7z *.rar);;所有文件 (*.*)"
+        DLL_FILTER = "动态库 (*.dll);;所有文件 (*.*)"
+        FIKA_FILTER = "Fika 模组包或安装器 (*.zip *.7z *.rar *.exe);;所有文件 (*.*)"
+
+        # ---------- 单机 / 本地 Fika ----------
+        p, lay = self._make_page("单机离线版部署", "纯单机只需客户端与服务端压缩包；如需本地联机或本地 Headless，可在下方启用「单机版 Fika 配置」。")
+        self._section(lay, "归档文件")
+        self.c_standalone = FieldCard(
+            "游戏客户端压缩包",
+            "如 1.3.5.1.48982.zip，解压后应包含 EscapeFromTarkov.exe",
+            file_filter=ARCHIVE_FILTER,
+        )
+        self.s_standalone = FieldCard(
+            "SPT 服务端压缩包",
+            "如 SPT-BLEEDINGEDGEMODS-5.0.0-48982-*.zip，解压后应包含 SPT_Runtime\\SPT.Server.exe",
+            file_filter=ARCHIVE_FILTER,
+        )
+        self.t_standalone = FieldCard(
+            "基础部署目录",
+            "选择基础目录（如 E:\\EFT），会自动在其下按客户端压缩包名创建版本子目录",
+            kind="dir",
+            placeholder="选择或输入基础目录，如 E:\\EFT",
+        )
+        lay.addWidget(self.c_standalone)
+        lay.addWidget(self.s_standalone)
+        self._add_target_card(lay, "standalone", self.t_standalone)
+        self._section(lay, "选项")
+        self.opt_standalone = self._options_card([
+            ("overwrite_standalone", "覆盖已存在文件（自动备份配置）", True),
+            ("start_server_standalone", "部署完成后启动 SPT.Server.exe", False),
+        ])
+        lay.addWidget(self.opt_standalone)
+        lay.addWidget(self._info_card(
+            "单机启动顺序",
+            "① 运行 SPT_Runtime\\SPT.Server.exe → ② 等待 Server has started → ③ 运行 SPT.Launcher.exe。\n"
+            "需安装 .NET 10.0.X + ASP.NET 10.0.X，物理内存 ≥ 32GB，不要开加速器全局模式。",
+            ARTICLE_INSTALL_URL,
+            "查看 48982 安装帖",
+        ))
+        self._section(lay, "单机版 Fika 配置（可选 · 后端保持 127.0.0.1，与局域网版不同）")
+        self.opt_fika_standalone = self._options_card([
+            ("fika_local_standalone", "启用单机版 Fika 配置", False),
+            ("local_headless_standalone", "准备本地 Headless（官方支持有限，建议 64GB 内存）", False),
+        ])
+        self.fika_standalone = FieldCard(
+            "Fika 模组包 / Fika-Installer.exe（单机版）",
+            "可填 Fika 3.0 模组包或官方安装器；本地 Headless 需要含 Fika.Headless.dll",
+            file_filter=FIKA_FILTER,
+            required=False,
+        )
+        self.fix_standalone = FieldCard(
+            "Fika.Core.dll 修复补丁（单机版）",
+            "可选；自动备份并替换 BepInEx\\plugins\\fika\\Fika.Core.dll",
+            file_filter=DLL_FILTER,
+            required=False,
+        )
+        lay.addWidget(self.opt_fika_standalone)
+        lay.addWidget(self.fika_standalone)
+        lay.addWidget(self.fix_standalone)
+        lay.addStretch(1)
+        self.pages.addWidget(p)
+
+        # ---------- Fika 部署（服务端 / 客户端分段切换） ----------
+        p, lay = self._make_page(
+            "Fika 部署",
+            "同一个 Fika 配置入口：先选择「服务端部署」或「客户端部署」，两类配置互不混淆。",
+        )
+        seg_card = QFrame()
+        seg_card.setObjectName("card")
+        seg_row = QHBoxLayout(seg_card)
+        seg_row.setContentsMargins(12, 10, 12, 10)
+        seg_row.setSpacing(10)
+        self.fika_role_group = QButtonGroup(self)
+        self.fika_role_group.setExclusive(True)
+        self.role_host_btn = QPushButton("服务端部署 · PC A（含 Headless）")
+        self.role_client_btn = QPushButton("客户端部署 · PC B")
+        for btn in (self.role_host_btn, self.role_client_btn):
+            btn.setObjectName("segBtn")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.fika_role_group.addButton(btn)
+            seg_row.addWidget(btn)
+        seg_row.addStretch(1)
+        self.role_host_btn.setChecked(True)
+        lay.addWidget(seg_card)
+
+        self.fika_subpages = QStackedWidget()
+        lay.addWidget(self.fika_subpages, 1)
+
+        # ---- 子页 1：Fika 服务端 + Headless ----
+        p_host, lay = self._make_subpage()
+        self._section(lay, "归档文件与目录")
+        self.c_host = FieldCard("游戏客户端压缩包", file_filter=ARCHIVE_FILTER)
+        self.s_host = FieldCard("SPT 服务端压缩包", file_filter=ARCHIVE_FILTER)
+        self.t_host = FieldCard("基础部署目录", "纯英文路径，建议 SSD，预留 ≥ 120GB；实际部署到其下的版本子目录", kind="dir", placeholder="如 E:\\EFT-Headless")
+        lay.addWidget(self.c_host)
+        lay.addWidget(self.s_host)
+        self._add_target_card(lay, "host", self.t_host)
+
+        self._section(lay, "局域网版 · 服务端 + Headless 配置")
+        ip_card = QFrame()
+        ip_card.setObjectName("card")
+        ip_row = QHBoxLayout(ip_card)
+        ip_row.setContentsMargins(16, 12, 16, 12)
+        ip_row.setSpacing(12)
+        ip_label = QLabel("本机局域网 IP")
+        ip_label.setObjectName("fieldLabel")
+        self.ip_host = QComboBox()
+        self.ip_host.setEditable(True)
+        self.ip_host.setMinimumWidth(180)
+        port_label = QLabel("端口")
+        port_label.setObjectName("fieldLabel")
+        self.port_host = QSpinBox()
+        self.port_host.setRange(1, 65535)
+        self.port_host.setValue(DEFAULT_PORT)
+        self.ip_hint = QLabel("自动检测；建议路由器绑定静态 IP")
+        self.ip_hint.setObjectName("hint")
+        ip_row.addWidget(ip_label)
+        ip_row.addWidget(self.ip_host)
+        ip_row.addWidget(port_label)
+        ip_row.addWidget(self.port_host)
+        ip_row.addWidget(self.ip_hint, 1)
+        lay.addWidget(ip_card)
+
+        self._section(lay, "Fika 服务端组件（联机必需；留空则按官方 Fika-Installer 引导）")
+        self.fika_host = FieldCard(
+            "Fika 模组包 / Fika-Installer.exe",
+            "可填社区 Fika 3.0 压缩包（自动合并 BepInEx 与 SPT），或官方 Fika-Installer.exe（自动复制到根目录）",
+            file_filter=FIKA_FILTER,
+            required=False,
+        )
+        self.fix_host = FieldCard(
+            "Fika.Core.dll 修复补丁（可选）",
+            "如 48982 的 Fix1.3 单文件补丁；自动备份并替换 BepInEx\\plugins\\fika\\Fika.Core.dll",
+            file_filter=DLL_FILTER,
+            required=False,
+        )
+        lay.addWidget(self.fika_host)
+        lay.addWidget(self.fix_host)
+        self.opt_host = self._options_card([
+            ("headless_host", "自动完成 Headless 配置", True),
+            ("headless_copy_host", "创建无头副本（NTFS 硬链接，几乎不占空间）", True),
+            ("firewall_host", "自动放行防火墙 TCP 6969", True),
+        ])
+        lay.addWidget(self.opt_host)
+        alias_row = QHBoxLayout()
+        alias_label = QLabel("无头主机显示名")
+        alias_label.setObjectName("fieldLabel")
+        self.alias_host = QLineEdit("Headless-1")
+        self.alias_host.setMaximumWidth(180)
+        alias_hint = QLabel("写入 fika.jsonc 的 headless.profiles.aliases")
+        alias_hint.setObjectName("hint")
+        alias_row.addWidget(alias_label)
+        alias_row.addWidget(self.alias_host)
+        alias_row.addWidget(alias_hint, 1)
+        lay.addLayout(alias_row)
+        lay.addWidget(self._info_card(
+            "服务端启动顺序（推荐远程 Headless）",
+            "已自动完成：http.json / server.json / fika.jsonc（forceIp、amount、generate、别名）/ "
+            "Start_headless_*.ps1 / HeadlessConfig.json / 无头副本启用 Fika.Headless.dll / 防火墙 6969。\n"
+            "手动只需：① 启动 SPT.Server.exe → ② 运行无头副本的 Start_Headless.bat（或 Fika Headless Manager）"
+            " → ③ 游戏机 SPT.Launcher → ④ Host Raid 勾选 Use Headless Host。",
+            WIKI_REMOTE_HEADLESS_URL,
+            "Fika 官方远程无头教程",
+        ))
+        lay.addStretch(1)
+        self.fika_subpages.addWidget(p_host)
+
+        # ---- 子页 2：Fika 客户端 ----
+        p_client, lay = self._make_subpage()
+        self._section(lay, "归档文件与目录")
+        self.c_client = FieldCard("游戏客户端压缩包", file_filter=ARCHIVE_FILTER)
+        self.s_client = FieldCard(
+            "SPT 服务端压缩包（可选）",
+            "仅用于提取 SPT.Launcher.exe；若已有启动器可不选",
+            file_filter=ARCHIVE_FILTER,
+            required=False,
+        )
+        self.t_client = FieldCard("基础部署目录", "纯英文路径；实际部署到其下的版本子目录", kind="dir", placeholder="如 E:\\EFT")
+        lay.addWidget(self.c_client)
+        lay.addWidget(self.s_client)
+        self._add_target_card(lay, "client", self.t_client)
+
+        self._section(lay, "局域网版 · 客户端配置（不启用 Headless）")
+        remote_card = QFrame()
+        remote_card.setObjectName("card")
+        r_row = QHBoxLayout(remote_card)
+        r_row.setContentsMargins(16, 12, 16, 12)
+        r_row.setSpacing(12)
+        r_ip_label = QLabel("服务器局域网 IP")
+        r_ip_label.setObjectName("fieldLabel")
+        self.ip_client = QLineEdit()
+        self.ip_client.setPlaceholderText("例如 192.168.1.45")
+        self.ip_client.setMinimumWidth(180)
+        r_port_label = QLabel("端口")
+        r_port_label.setObjectName("fieldLabel")
+        self.port_client = QSpinBox()
+        self.port_client.setRange(1, 65535)
+        self.port_client.setValue(DEFAULT_PORT)
+        r_hint = QLabel("与 PC A 在同一路由器下，且与主机 Fika.Core.dll 版本一致")
+        r_hint.setObjectName("hint")
+        r_row.addWidget(r_ip_label)
+        r_row.addWidget(self.ip_client)
+        r_row.addWidget(r_port_label)
+        r_row.addWidget(self.port_client)
+        r_row.addWidget(r_hint, 1)
+        lay.addWidget(remote_card)
+
+        self._section(lay, "Fika 客户端组件（联机必需 · 与服务端同版本）")
+        self.fika_client = FieldCard(
+            "Fika 模组包 / Fika-Installer.exe（联机必需）",
+            "客户端必须安装 Fika 插件才能加入联机战局；可填模组包自动合并，或留空后自行运行官方 Fika-Installer.exe",
+            file_filter=FIKA_FILTER,
+            required=False,
+        )
+        self.fix_client = FieldCard("Fika.Core.dll 修复补丁（可选）", "必须与服务器主机使用完全相同的 DLL", file_filter=DLL_FILTER, required=False)
+        lay.addWidget(self.fika_client)
+        lay.addWidget(self.fix_client)
+        lay.addWidget(self._info_card(
+            "客户端验证",
+            "若启动器设置页 URL 仍显示 127.0.0.1，请手动改为服务器 IP。进入主菜单后，左下角应显示 FIKA 版本与 Online players 组件。",
+            ARTICLE_SPLIT_URL,
+            "查看分离部署说明",
+        ))
+        lay.addStretch(1)
+        self.fika_subpages.addWidget(p_client)
+        self.pages.addWidget(p)
+
+        # ---------- 环境检测与工具 ----------
+        p, lay = self._make_page(
+            "环境检测与工具",
+            "缺失的运行库可直接打开官方下载页；下方 IP 工具用于已部署目录重配 IP，无需重新解压。",
+        )
+        self._section(lay, "运行环境（缺失项可一键打开官方下载）")
+        env_card = QFrame()
+        env_card.setObjectName("card")
+        env_layout = QVBoxLayout(env_card)
+        env_layout.setContentsMargins(16, 12, 16, 12)
+        env_layout.setSpacing(10)
+        self.env_labels: dict[str, QLabel] = {}
+        self.env_download_btns: dict[str, QPushButton] = {}
+        for key, title, url, btn_text in (
+            ("7z", "7-Zip 解压工具", SEVENZIP_DOWNLOAD_URL, "下载"),
+            ("dotnet_core", ".NET 10 运行库", DOTNET_10_DOWNLOAD_URL, "下载"),
+            ("dotnet_asp", "ASP.NET Core 10 运行库", DOTNET_10_DOWNLOAD_URL, "下载"),
+        ):
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            name_lbl = QLabel(title)
+            name_lbl.setObjectName("fieldLabel")
+            name_lbl.setMinimumWidth(185)
+            status_lbl = QLabel("检测中…")
+            status_lbl.setObjectName("statusLabel")
+            status_lbl.setWordWrap(True)
+            btn = QPushButton(btn_text)
+            btn.setObjectName("secondary")
+            btn.setFixedWidth(90)
+            btn.setToolTip(f"打开官方下载页：{title}")
+            btn.setVisible(False)
+            btn.clicked.connect(lambda _checked=False, u=url: QDesktopServices.openUrl(QUrl(u)))
+            row.addWidget(name_lbl, 1)
+            row.addWidget(status_lbl, 4)
+            row.addWidget(btn)
+            env_layout.addLayout(row)
+            self.env_labels[key] = status_lbl
+            self.env_download_btns[key] = btn
+        self.recheck_btn = QPushButton("重新检测")
+        self.recheck_btn.setObjectName("ghost")
+        self.recheck_btn.clicked.connect(self._refresh_environment)
+        env_layout.addWidget(self.recheck_btn, alignment=Qt.AlignmentFlag.AlignRight)
+        lay.addWidget(env_card)
+
+        self._section(lay, "本机 IP 与 IP 重配（已部署目录专用）")
+        guide = QLabel("PC A（服务端/无头）填本机 IP；PC B（客户端）填 PC A 的局域网 IP。建议路由器绑定静态 IP。")
+        guide.setObjectName("hint")
+        guide.setWordWrap(True)
+        lay.addWidget(guide)
+
+        ip_chips_card = QFrame()
+        ip_chips_card.setObjectName("card")
+        chips_row = QHBoxLayout(ip_chips_card)
+        chips_row.setContentsMargins(16, 10, 16, 10)
+        chips_row.setSpacing(8)
+        chips_label = QLabel("检测到的本机 IPv4：")
+        chips_label.setObjectName("fieldLabel")
+        chips_row.addWidget(chips_label)
+        self.ip_chips_layout = QHBoxLayout()
+        self.ip_chips_layout.setSpacing(8)
+        chips_row.addLayout(self.ip_chips_layout, 1)
+        lay.addWidget(ip_chips_card)
+
+        fix_card = QFrame()
+        fix_card.setObjectName("card")
+        fix_layout = QVBoxLayout(fix_card)
+        fix_layout.setContentsMargins(16, 12, 16, 12)
+        fix_layout.setSpacing(10)
+        self.reconf_target = FieldCard("已部署的游戏目录", "选具体版本目录，如 E:\\EFT\\1.3.5.1.48982", kind="dir", placeholder="如 E:\\EFT\\1.3.5.1.48982")
+        role_row = QHBoxLayout()
+        role_row.setSpacing(10)
+        self.reconf_role_group = QButtonGroup(self)
+        self.reconf_role_group.setExclusive(True)
+        self.reconf_host_btn = QPushButton("我是服务端 PC A（填本机 IP）")
+        self.reconf_client_btn = QPushButton("我是客户端 PC B（填 PC A 的 IP）")
+        for rb in (self.reconf_host_btn, self.reconf_client_btn):
+            rb.setObjectName("segBtn")
+            rb.setCheckable(True)
+            rb.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.reconf_role_group.addButton(rb)
+            role_row.addWidget(rb)
+        self.reconf_host_btn.setChecked(True)
+        role_row.addStretch(1)
+        fix_layout.addWidget(self.reconf_target)
+        fix_layout.addLayout(role_row)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.reconf_ip_label = QLabel("本机 IP")
+        self.reconf_ip_label.setObjectName("fieldLabel")
+        self.reconf_ip = QLineEdit()
+        self.reconf_ip.setPlaceholderText("如 192.168.1.45")
+        self.reconf_ip.setMinimumWidth(180)
+        self.reconf_port = QSpinBox()
+        self.reconf_port.setRange(1, 65535)
+        self.reconf_port.setValue(DEFAULT_PORT)
+        self.reconf_btn = QPushButton("应用 IP 配置")
+        self.reconf_btn.setObjectName("secondary")
+        row.addWidget(self.reconf_ip_label)
+        row.addWidget(self.reconf_ip, 1)
+        row.addWidget(QLabel("端口"))
+        row.addWidget(self.reconf_port)
+        row.addWidget(self.reconf_btn)
+        fix_layout.addLayout(row)
+        lay.addWidget(fix_card)
+
+        self._section(lay, "常用入口与资料")
+        links_card = QFrame()
+        links_card.setObjectName("card")
+        links_layout = QVBoxLayout(links_card)
+        links_layout.setContentsMargins(16, 12, 16, 12)
+        links_layout.setSpacing(7)
+        links_layout.addWidget(self._link("SPT 5.0.0-48982 安装帖（ODDBA）", ARTICLE_INSTALL_URL))
+        links_layout.addWidget(self._link("SPT-AKI 服务端与客户端分离部署", ARTICLE_SPLIT_URL))
+        links_layout.addWidget(self._link("48982 Fika 3.0 共享测试 Fix1.3", ARTICLE_FIKA_48982_URL))
+        links_layout.addWidget(self._link("Fika 官方远程无头客户端教程", WIKI_REMOTE_HEADLESS_URL))
+        links_layout.addWidget(self._link("Fika 服务端配置说明", WIKI_SERVER_CONFIG_URL))
+        links_layout.addWidget(self._link("Fika-Installer 官方下载", FIKA_INSTALLER_RELEASE_URL))
+        open_row = QHBoxLayout()
+        self.open_target_btn = QPushButton("打开已部署目录")
+        self.open_target_btn.setObjectName("secondary")
+        open_row.addWidget(self.open_target_btn)
+        open_row.addStretch(1)
+        links_layout.addLayout(open_row)
+        lay.addWidget(links_card)
+        lay.addStretch(1)
+        self.pages.addWidget(p)
+
+    def _info_card(self, title: str, body: str, url: str, link_text: str) -> QFrame:
+        card = QFrame()
+        card.setObjectName("card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(6)
+        h = QHBoxLayout()
+        t = QLabel(title)
+        t.setObjectName("fieldLabel")
+        h.addWidget(t)
+        h.addStretch(1)
+        h.addWidget(self._link(link_text, url))
+        layout.addLayout(h)
+        desc = QLabel(body)
+        desc.setObjectName("hint")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        return card
+
+    # ---------------- 信号连接 ----------------
+
+    def _connect_signals(self) -> None:
+        self.titlebar.minimize_clicked.connect(self.showMinimized)
+        self.titlebar.maximize_clicked.connect(self._toggle_maximize)
+        self.titlebar.close_clicked.connect(self.close)
+        self.sidebar.nav_group.idClicked.connect(self._on_nav_id_clicked)
+        self.fika_role_group.idClicked.connect(self._on_fika_role_changed)
+        self.reconf_role_group.idClicked.connect(self._on_reconf_role_changed)
+        self.start_btn.clicked.connect(self._on_start)
+        self.cancel_btn.clicked.connect(self._on_cancel)
+        self.reconf_btn.clicked.connect(self._on_reconfigure)
+        self.open_target_btn.clicked.connect(self._on_open_target)
+        self.ip_host.lineEdit().setPlaceholderText("如 192.168.1.45")
+        self.reconf_ip.setPlaceholderText("如 192.168.1.45")
+        for card in (
+            self.t_standalone, self.c_standalone,
+            self.t_host, self.c_host,
+            self.t_client, self.c_client,
+            self.s_standalone, self.fika_standalone,
+            self.s_host, self.fika_host,
+            self.s_client, self.fika_client,
+        ):
+            card.path_changed.connect(self._update_resolved_labels)
+        for cb in (
+            self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone"),
+            self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone"),
+        ):
+            if cb:
+                cb.toggled.connect(self._update_sidebar_versions)
+
+    def _toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def _on_nav_id_clicked(self, _id: int) -> None:
+        self._on_nav_changed()
+
+    def _on_fika_role_changed(self, _id: int) -> None:
+        self.fika_subpages.setCurrentIndex(0 if self.role_host_btn.isChecked() else 1)
+        self._update_sidebar_versions()
+
+    def _on_reconf_role_changed(self, _id: int) -> None:
+        host = self.reconf_host_btn.isChecked()
+        self.reconf_ip_label.setText("本机 IP" if host else "PC A 的 IP")
+        self.reconf_ip.setPlaceholderText("如 192.168.1.45（本机）" if host else "如 192.168.1.45（服务器主机）")
+        ips = environment_summary()["local_ips"]
+        if host and ips and not self.reconf_ip.text().strip():
+            self.reconf_ip.setText(str(ips[0]))
+        elif not host and self.reconf_ip.text().strip() in ips:
+            self.reconf_ip.clear()
+
+    def _use_detected_ip(self, ip: str) -> None:
+        self.reconf_ip.setText(ip)
+        clipboard = QApplication.clipboard()
+        if clipboard:
+            clipboard.setText(ip)
+        self.log_console.append(f"已填入并复制本机 IP：{ip}", "ok")
+
+    def _on_nav_changed(self) -> None:
+        key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "standalone")
+        index = {"standalone": 0, "fika": 1, "environment": 2}.get(key, 0)
+        self.pages.setCurrentIndex(index)
+        self.start_btn.setEnabled(index != 2 and self.worker is None)
+        self.start_btn.setText("单机部署" if index == 0 else "Fika 部署")
+        if key == "environment":
+            self._refresh_environment()
+        else:
+            self._update_sidebar_versions()
+
+    def _refresh_environment(self) -> None:
+        info = environment_summary()
+        z7 = info["seven_zip"]
+        self._set_env_status("7z", f"✓ 已安装：{z7}" if z7 else "✗ 未安装，请点右侧下载", bool(z7))
+        core_ok = bool(info["dotnet_core_ok"])
+        asp_ok = bool(info["dotnet_asp_ok"])
+        self._set_env_status("dotnet_core", "✓ 已安装 .NET 10.0.X" if core_ok else "✗ 未安装，请点右侧下载", core_ok)
+        self._set_env_status("dotnet_asp", "✓ 已安装 ASP.NET Core 10.0.X" if asp_ok else "✗ 未安装，请点右侧下载", asp_ok)
+
+        ips = [str(x) for x in info["local_ips"]]
+        for i in reversed(range(self.ip_chips_layout.count())):
+            item = self.ip_chips_layout.takeAt(i)
+            if item.widget():
+                item.widget().deleteLater()
+        for ip in ips:
+            btn = QPushButton(ip)
+            btn.setObjectName("secondary")
+            btn.setToolTip("点击填入下方 IP 并复制到剪贴板")
+            btn.clicked.connect(lambda _checked=False, value=ip: self._use_detected_ip(value))
+            self.ip_chips_layout.addWidget(btn)
+        if not ips:
+            hint = QLabel("未检测到局域网 IP，请检查网络连接")
+            hint.setObjectName("hint")
+            self.ip_chips_layout.addWidget(hint)
+
+        current_host = self.ip_host.currentText()
+        self.ip_host.clear()
+        for ip in ips:
+            self.ip_host.addItem(ip)
+        if current_host in ips:
+            self.ip_host.setEditText(current_host)
+        elif self.ip_host.count() == 0:
+            self.ip_host.setEditText("192.168.1.45")
+        if self.reconf_host_btn.isChecked() and ips and not self.reconf_ip.text().strip():
+            self.reconf_ip.setText(ips[0])
+
+    def _set_env_status(self, key: str, text: str, ok: bool) -> None:
+        lbl = self.env_labels[key]
+        lbl.setText(text)
+        lbl.setObjectName("badgeOk" if ok else "badgeError")
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
+        self.env_download_btns[key].setVisible(not ok)
+
+    # ---------------- 配置收集 ----------------
+
+    def _collect_config(self, *, reconfigure: bool = False) -> DeployConfig:
+        idx = self.pages.currentIndex()
+        if idx == 1:
+            mode = Mode.FIKA_HOST if self.fika_subpages.currentIndex() == 0 else Mode.FIKA_CLIENT
+        else:
+            mode = Mode.STANDALONE
+        if reconfigure:
+            mode = Mode.FIKA_HOST if self.reconf_host_btn.isChecked() else Mode.FIKA_CLIENT
+            return DeployConfig(
+                mode=mode,
+                target_dir=self.reconf_target.value(),
+                lan_ip=self.reconf_ip.text().strip(),
+                port=self.reconf_port.value(),
+                reconfigure_only=True,
+            )
+
+        cfg = DeployConfig(mode=mode, port=DEFAULT_PORT)
+        if mode == Mode.STANDALONE:
+            cfg.client_archive = self.c_standalone.value()
+            cfg.server_archive = self.s_standalone.value()
+            cfg.target_dir = self.t_standalone.value()
+            cfg.start_server_after = self.opt_standalone.findChild(QCheckBox, "start_server_standalone").isChecked()
+            cfg.overwrite = self.opt_standalone.findChild(QCheckBox, "overwrite_standalone").isChecked()
+            cfg.fika_local = self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked()
+            cfg.local_headless = self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone").isChecked()
+            cfg.fika_pack = self.fika_standalone.value()
+            cfg.fika_fix_dll = self.fix_standalone.value()
+        elif mode == Mode.FIKA_HOST:
+            cfg.client_archive = self.c_host.value()
+            cfg.server_archive = self.s_host.value()
+            cfg.target_dir = self.t_host.value()
+            cfg.lan_ip = self.ip_host.currentText().strip()
+            cfg.port = self.port_host.value()
+            cfg.fika_pack = self.fika_host.value()
+            cfg.fika_fix_dll = self.fix_host.value()
+            cfg.headless = self.opt_host.findChild(QCheckBox, "headless_host").isChecked()
+            cfg.headless_copy = self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked()
+            cfg.headless_alias = self.alias_host.text().strip() or "Headless-1"
+            cfg.configure_firewall = self.opt_host.findChild(QCheckBox, "firewall_host").isChecked()
+        else:
+            cfg.client_archive = self.c_client.value()
+            cfg.server_archive = self.s_client.value()
+            cfg.target_dir = self.t_client.value()
+            cfg.lan_ip = self.ip_client.text().strip()
+            cfg.port = self.port_client.value()
+            cfg.fika_pack = self.fika_client.value()
+            cfg.fika_fix_dll = self.fix_client.value()
+        return cfg
+
+    # ---------------- 部署执行 ----------------
+
+    def _start_worker(self, cfg: DeployConfig) -> None:
+        self.worker = DeployWorker(cfg, self)
+        self.worker.log_signal.connect(self.log_console.append)
+        self.worker.progress_signal.connect(self._on_progress)
+        self.worker.step_signal.connect(self.step_list.set_status)
+        self.worker.finished_signal.connect(self._on_finished)
+        self.start_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        self.step_list.reset()
+        self.progress.setValue(0)
+        self.log_console.append("—— 开始部署 ——", "info")
+        self.worker.start()
+
+    def _on_start(self) -> None:
+        self._save_settings()
+        self._start_worker(self._collect_config())
+
+    def _on_reconfigure(self) -> None:
+        self._save_settings()
+        self._start_worker(self._collect_config(reconfigure=True))
+
+    def _on_cancel(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel()
+            self.progress_label.setText("正在取消…")
+            self.cancel_btn.setEnabled(False)
+
+    def _on_progress(self, pct: float, label: str) -> None:
+        self.progress.setValue(int(max(0, min(100, pct))))
+        self.progress_label.setText(label)
+
+    def _on_finished(self, result: object) -> None:
+        assert isinstance(result, DeployResult)
+        self.start_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        self.worker = None
+        if result.cancelled:
+            self.progress_label.setText("已取消")
+            self.log_console.append("部署已取消", "warn")
+            return
+        if result.error:
+            self.progress_label.setText("部署失败")
+            return
+        report = result.report
+        assert report is not None
+        self.progress.setValue(100)
+        self.progress_label.setText(f"部署完成 · 耗时 {report.elapsed_seconds:.1f} 秒")
+        self.log_console.append(f"部署完成！说明文件：{report.report_file}", "ok")
+        for warn in report.warnings:
+            self.log_console.append(f"提示：{warn}", "warn")
+        self._update_sidebar_versions()
+
+    def _on_open_target(self) -> None:
+        folder = self.reconf_target.value()
+        if not folder:
+            idx = self.pages.currentIndex()
+            pair = None
+            if idx == 0:
+                pair = (self.t_standalone, self.c_standalone)
+            elif idx == 1:
+                pair = (
+                    (self.t_host, self.c_host)
+                    if self.fika_subpages.currentIndex() == 0
+                    else (self.t_client, self.c_client)
+                )
+            if pair:
+                base, client = pair
+                folder = resolve_target_dir(base.value(), client.value()) if base.value() else None
+        if folder and folder.is_dir():
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        else:
+            self.log_console.append("尚未选择有效的部署目录", "warn")
+
+    # ---------------- 设置持久化 ----------------
+
+    def _save_settings(self) -> None:
+        s = self.settings
+        pairs = {
+            "c_standalone": self.c_standalone.text(),
+            "s_standalone": self.s_standalone.text(),
+            "t_standalone": self.t_standalone.text(),
+            "fika_standalone": self.fika_standalone.text(),
+            "fix_standalone": self.fix_standalone.text(),
+            "c_host": self.c_host.text(),
+            "s_host": self.s_host.text(),
+            "t_host": self.t_host.text(),
+            "ip_host": self.ip_host.currentText(),
+            "port_host": self.port_host.value(),
+            "fika_host": self.fika_host.text(),
+            "fix_host": self.fix_host.text(),
+            "alias_host": self.alias_host.text(),
+            "c_client": self.c_client.text(),
+            "s_client": self.s_client.text(),
+            "t_client": self.t_client.text(),
+            "ip_client": self.ip_client.text(),
+            "port_client": self.port_client.value(),
+            "fika_client": self.fika_client.text(),
+            "fix_client": self.fix_client.text(),
+            "reconf_target": self.reconf_target.text(),
+            "reconf_ip": self.reconf_ip.text(),
+            "headless_host": self.opt_host.findChild(QCheckBox, "headless_host").isChecked(),
+            "headless_copy_host": self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked(),
+            "firewall_host": self.opt_host.findChild(QCheckBox, "firewall_host").isChecked(),
+            "start_server_standalone": self.opt_standalone.findChild(QCheckBox, "start_server_standalone").isChecked(),
+            "fika_local_standalone": self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked(),
+            "local_headless_standalone": self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone").isChecked(),
+            "fika_role": 0 if self.role_host_btn.isChecked() else 1,
+            "reconf_role": 0 if self.reconf_host_btn.isChecked() else 1,
+        }
+        for key, value in pairs.items():
+            s.setValue(key, value)
+
+    def _load_settings(self) -> None:
+        s = self.settings
+        for key in (
+            "c_standalone", "s_standalone", "t_standalone",
+            "fika_standalone", "fix_standalone",
+            "c_host", "s_host", "t_host", "fika_host", "fix_host",
+            "c_client", "s_client", "t_client", "fika_client", "fix_client",
+            "reconf_target",
+        ):
+            value = s.value(key)
+            if isinstance(value, str) and hasattr(self, key):
+                getattr(self, key).set_value(value)
+        for key in ("ip_client", "reconf_ip", "alias_host"):
+            value = s.value(key)
+            if isinstance(value, str):
+                getattr(self, key).setText(value)
+        for key in ("port_host", "port_client", "reconf_port"):
+            value = s.value(key)
+            if value is not None:
+                getattr(self, key).setValue(int(value))
+        for key, checkbox in (
+            ("headless_host", self.opt_host.findChild(QCheckBox, "headless_host")),
+            ("headless_copy_host", self.opt_host.findChild(QCheckBox, "headless_copy_host")),
+            ("firewall_host", self.opt_host.findChild(QCheckBox, "firewall_host")),
+            ("start_server_standalone", self.opt_standalone.findChild(QCheckBox, "start_server_standalone")),
+            ("fika_local_standalone", self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone")),
+            ("local_headless_standalone", self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone")),
+        ):
+            value = s.value(key)
+            if value is not None and checkbox:
+                checkbox.setChecked(str(value).lower() in ("true", "1"))
+        saved_ip = s.value("ip_host")
+        if isinstance(saved_ip, str) and saved_ip:
+            self.ip_host.setEditText(saved_ip)
+        role = s.value("fika_role")
+        if role is not None and int(role) in (0, 1):
+            (self.role_host_btn if int(role) == 0 else self.role_client_btn).setChecked(True)
+            self._on_fika_role_changed(int(role))
+        reconf_role = s.value("reconf_role")
+        if reconf_role is not None and int(reconf_role) in (0, 1):
+            (self.reconf_host_btn if int(reconf_role) == 0 else self.reconf_client_btn).setChecked(True)
+            self._on_reconf_role_changed(int(reconf_role))
+        self._update_resolved_labels()
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        self._save_settings()
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel()
+            self.worker.wait(3000)
+        super().closeEvent(event)

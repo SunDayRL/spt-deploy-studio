@@ -1,0 +1,564 @@
+"""SPT / Fika 配置文件读写、局域网 IP 注入、Fika 组件安装与防火墙。"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+from spt_deploy_studio.constants import (
+    FIKA_CORE_DLL,
+    FIKA_HEADLESS_DLL,
+    FIKA_INSTALLER_EXE,
+    FIKA_PLUGIN_DIR,
+    HEADLESS_CONFIG_FILE,
+)
+from spt_deploy_studio.core.archive import extract_archive, merge_tree
+
+LogFn = Callable[[str], None]
+
+
+def backup_file(path: Path) -> Path | None:
+    if not path.is_file():
+        return None
+    backup = path.with_name(path.name + ".spt_deploy_bak")
+    if not backup.exists():
+        shutil.copy2(path, backup)
+    return backup
+
+
+def strip_jsonc_comments(text: str) -> str:
+    """去除 JSONC 的 // 与 /* */ 注释，保留字符串内容。"""
+    out: list[str] = []
+    i, n = 0, len(text)
+    in_string = False
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                out.append(text[i])
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in "\r\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    cleaned = "".join(out)
+    return re.sub(r",(\s*[}\]])", r"\1", cleaned)
+
+
+def load_jsonc(path: Path) -> dict:
+    data = json.loads(strip_jsonc_comments(path.read_text(encoding="utf-8-sig")))
+    if not isinstance(data, dict):
+        raise ValueError(f"配置文件不是 JSON 对象：{path}")
+    return data
+
+
+def dump_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
+
+
+def _find_files(root: Path, name: str, *, exclude_bepinex: bool = True, max_depth: int = 7) -> list[Path]:
+    if not root.is_dir():
+        return []
+    base = len(root.parts)
+    result: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        depth = len(Path(dirpath).parts) - base
+        if depth >= max_depth:
+            dirnames[:] = []
+        if exclude_bepinex:
+            dirnames[:] = [d for d in dirnames if d.lower() != "bepinex"]
+        if name in filenames:
+            result.append(Path(dirpath) / name)
+    return sorted(result)
+
+
+def _find_glob(root: Path, pattern: str, *, max_depth: int = 7) -> list[Path]:
+    if not root.is_dir():
+        return []
+    base = len(root.parts)
+    result: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        depth = len(Path(dirpath).parts) - base
+        if depth >= max_depth:
+            dirnames[:] = []
+        for fn in filenames:
+            if fnmatch.fnmatch(fn.lower(), pattern.lower()):
+                result.append(Path(dirpath) / fn)
+    return sorted(result)
+
+
+def patch_server_for_lan(
+    root: Path,
+    ip: str,
+    port: int,
+    log: LogFn,
+) -> list[Path]:
+    """服务器主机：写入 http.json / server.json / fika.jsonc / headless 脚本。"""
+    patched: list[Path] = []
+
+    # 1) http.json —— 后端监听与对外地址
+    for http_file in _find_files(root, "http.json"):
+        try:
+            data = load_jsonc(http_file)
+            if not isinstance(data.get("ip"), str) and "ip" not in data:
+                continue
+            backup_file(http_file)
+            data["ip"] = "0.0.0.0"
+            data["backendIp"] = ip
+            data["port"] = port
+            data["backendPort"] = port
+            dump_json(http_file, data)
+            patched.append(http_file)
+            log(f"已配置后端地址：{http_file.relative_to(root)} → backendIp={ip}:{port}")
+        except (ValueError, OSError) as exc:
+            log(f"[警告] 处理 {http_file} 失败：{exc}")
+
+    # 2) server.json —— 数据库内嵌的 127.0.0.1
+    for server_json in _find_files(root, "server.json"):
+        try:
+            text = server_json.read_text(encoding="utf-8-sig")
+            if "127.0.0.1" not in text:
+                continue
+            backup_file(server_json)
+            server_json.write_text(text.replace("127.0.0.1", ip), encoding="utf-8")
+            patched.append(server_json)
+            log(f"已替换数据库地址：{server_json.relative_to(root)}")
+        except OSError as exc:
+            log(f"[警告] 处理 {server_json} 失败：{exc}")
+
+    # 3) fika.jsonc —— Fika 服务端与无头端 forceIp
+    for fika_cfg in _find_files(root, "fika.jsonc"):
+        try:
+            data = load_jsonc(fika_cfg)
+            backup_file(fika_cfg)
+            spt = data.setdefault("server", {}).setdefault("SPT", {}).setdefault("http", {})
+            spt["ip"] = "0.0.0.0"
+            spt["port"] = port
+            spt["backendIp"] = ip
+            spt["backendPort"] = port
+            headless = data.setdefault("headless", {})
+            profiles = headless.setdefault("profiles", {})
+            profiles["amount"] = max(1, int(profiles.get("amount", 0) or 0))
+            scripts = headless.setdefault("scripts", {})
+            scripts["generate"] = True
+            scripts["forceIp"] = f"https://{ip}:{port}"
+            dump_json(fika_cfg, data)
+            patched.append(fika_cfg)
+            log(f"已配置 Fika 服务端：{fika_cfg.relative_to(root)} → forceIp=https://{ip}:{port}")
+        except (ValueError, OSError) as exc:
+            log(f"[警告] 处理 {fika_cfg} 失败：{exc}")
+
+    # 4) 无头启动脚本中的 BackendUrl
+    for ps1 in _find_glob(root, "Start_headless_*.ps1"):
+        try:
+            text = ps1.read_text(encoding="utf-8-sig")
+            new_text, count = re.subn(
+                r'(BackendUrl\s*=\s*")[^"]*(")',
+                lambda m: f"{m.group(1)}https://{ip}:{port}{m.group(2)}",
+                text,
+            )
+            if count:
+                backup_file(ps1)
+                ps1.write_text(new_text, encoding="utf-8")
+                patched.append(ps1)
+                log(f"已更新无头启动脚本：{ps1.relative_to(root)}")
+        except OSError as exc:
+            log(f"[警告] 处理 {ps1} 失败：{exc}")
+
+    # 5) 同机启动器的后端地址
+    patched.extend(patch_client_launcher(root, ip, port, log))
+
+    if not patched:
+        log("[提示] 未找到可修改的配置文件；请先启动一次 SPT.Server.exe 生成配置，再点「仅重新应用 IP 配置」")
+    return patched
+
+
+def patch_client_launcher(
+    root: Path,
+    ip: str,
+    port: int,
+    log: LogFn,
+) -> list[Path]:
+    """客户端：把启动器配置里的本机地址改为远端服务器 IP。"""
+    patched: list[Path] = []
+    candidates = _find_files(root, "config.json", exclude_bepinex=True, max_depth=6)
+    launcher_configs = [
+        p for p in candidates
+        if "launcher" in [part.lower() for part in p.parts]
+        or "backendurl" in p.read_text(encoding="utf-8-sig", errors="ignore").lower()
+        or "127.0.0.1" in p.read_text(encoding="utf-8-sig", errors="ignore")
+    ]
+    for cfg in launcher_configs:
+        try:
+            text = cfg.read_text(encoding="utf-8-sig")
+            replaced = text.replace("https://127.0.0.1", f"https://{ip}")
+            replaced = replaced.replace("127.0.0.1", ip)
+            replaced = replaced.replace("localhost", ip)
+            if replaced == text:
+                continue
+            backup_file(cfg)
+            cfg.write_text(replaced, encoding="utf-8")
+            patched.append(cfg)
+            log(f"已修改启动器地址：{cfg.relative_to(root)} → {ip}")
+        except (OSError, ValueError) as exc:
+            log(f"[警告] 处理 {cfg} 失败：{exc}")
+    return patched
+
+
+def copy_headless_configs(root: Path, log: LogFn) -> list[Path]:
+    """社区要求：把 assets/scripts/<uid>/HeadlessConfig.json 复制到游戏根目录。"""
+    copied: list[Path] = []
+    for src in _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8):
+        dst = root / HEADLESS_CONFIG_FILE
+        if src.resolve() == dst.resolve():
+            continue
+        backup_file(dst)
+        shutil.copy2(src, dst)
+        copied.append(dst)
+        log(f"已复制无头配置到游戏根目录：{dst.name}")
+    return copied
+
+
+def install_fika_pack(
+    pack: Path,
+    root: Path,
+    log: LogFn,
+    *,
+    on_progress: Callable[[float, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> list[Path]:
+    """安装 Fika 模组包（zip/7z）或复制 Fika-Installer.exe 到游戏根目录。"""
+    changed: list[Path] = []
+    if not pack.is_file():
+        raise FileNotFoundError(f"找不到 Fika 文件：{pack}")
+
+    if pack.suffix.lower() == ".exe":
+        target = root / FIKA_INSTALLER_EXE
+        backup_file(target)
+        shutil.copy2(pack, target)
+        changed.append(target)
+        log(f"已复制 {FIKA_INSTALLER_EXE} 到游戏根目录；请以管理员身份运行，选择 Install Fika / Advanced → Install Fika Headless")
+        return changed
+
+    with tempfile.TemporaryDirectory(prefix="spt_fika_") as tmp:
+        staging = Path(tmp)
+        extract_archive(
+            pack,
+            staging,
+            on_progress=on_progress or (lambda _p, _s: None),
+            on_log=log,
+            cancel_check=cancel_check,
+        )
+        # 找到真正的 BepInEx / SPT 根，容忍外层多套了一层目录
+        candidates = [staging] + [p for p in staging.iterdir() if p.is_dir()]
+        base = next((p for p in candidates if (p / "BepInEx").is_dir() or (p / "SPT").is_dir()), staging)
+        for folder_name in ("BepInEx", "SPT", "user", "SPT_Data"):
+            src = base / folder_name
+            if src.is_dir():
+                changed.extend(merge_tree(src, root / folder_name))
+                log(f"已合并 Fika 目录：{folder_name}")
+        for exe in base.glob("*.exe"):
+            target = root / exe.name
+            backup_file(target)
+            shutil.copy2(exe, target)
+            changed.append(target)
+            log(f"已复制 Fika 工具：{exe.name}")
+
+    # Fika.Headless.dll 若被放进主客户端，默认禁用，避免日常启动直接进入无头模式
+    headless_dll = root / FIKA_PLUGIN_DIR / FIKA_HEADLESS_DLL
+    if not headless_dll.is_file():
+        alt = root / "BepInEx" / "plugins" / FIKA_HEADLESS_DLL
+        if alt.is_file():
+            headless_dll = alt
+    if headless_dll.is_file():
+        disabled = headless_dll if headless_dll.name.endswith(".disabled") else headless_dll.with_name(headless_dll.name + ".disabled")
+        backup_file(disabled)
+        headless_dll.rename(disabled)
+        log(f"已禁用主客户端的 {FIKA_HEADLESS_DLL}（改为 .dll.disabled），无头副本需单独启用")
+
+    return changed
+
+
+def apply_fika_fix(dll: Path, root: Path, log: LogFn) -> Path:
+    """替换 BepInEx/plugins/fika/Fika.Core.dll 并自动备份原文件。"""
+    target = root / FIKA_PLUGIN_DIR / FIKA_CORE_DLL
+    target.parent.mkdir(parents=True, exist_ok=True)
+    backup_file(target)
+    shutil.copy2(dll, target)
+    log(f"已应用 Fika.Core.dll 修复补丁 → {target}")
+    return target
+
+
+def apply_firewall_rule(port: int, log: LogFn) -> bool:
+    """为 SPT.Server 放行 TCP 端口（需要管理员权限）。"""
+    rule = f"SPT Deploy Studio TCP {port}"
+    try:
+        check = subprocess.run(
+            ["netsh", "advfirewall", "firewall", "show", "rule", f"name={rule}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if check.returncode != 0:
+            add = subprocess.run(
+                [
+                    "netsh", "advfirewall", "firewall", "add", "rule",
+                    f"name={rule}", "dir=in", "action=allow", "protocol=TCP",
+                    f"localport={port}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if add.returncode == 0:
+                log(f"已添加防火墙入站规则：TCP {port}（{rule}）")
+                return True
+            log(f"[警告] 防火墙规则创建失败（可能需要管理员权限）：{add.stderr.strip()}")
+            return False
+        log(f"防火墙规则已存在：TCP {port}")
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"[警告] 无法配置防火墙：{exc}")
+        return False
+
+
+# ---------------- Headless 全量自动化 ----------------
+
+HEADLESS_MANAGER_EXE = "FikaHeadlessManager.exe"
+_DETACH_REL = (
+    f"{FIKA_PLUGIN_DIR}/{FIKA_HEADLESS_DLL}.disabled",
+    f"{FIKA_PLUGIN_DIR}/{FIKA_HEADLESS_DLL}",
+    "SPT/user/mods/fika-server/assets/configs/fika.jsonc",
+    HEADLESS_CONFIG_FILE,
+    "SPT/user/launcher/config.json",
+    "SPT_Runtime/SPT_Data/Server/configs/http.json",
+    "SPT_Runtime/SPT_Data/Server/database/server.json",
+)
+
+
+def _detach_if_linked(path: Path) -> None:
+    """若文件是硬链接副本，改写为独立 inode，避免修改无头端时影响主客户端。"""
+    try:
+        if path.is_file() and path.stat().st_nlink > 1:
+            data = path.read_bytes()
+            path.unlink()
+            path.write_bytes(data)
+    except OSError:
+        pass
+
+
+def _detect_headless_uid(root: Path) -> str | None:
+    """从 HeadlessConfig.json 或 assets/scripts/<uid> 目录推断无头档案 UID。"""
+    for cfg in _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8):
+        try:
+            data = load_jsonc(cfg)
+            uid = data.get("profileId") or data.get("id")
+            if uid:
+                return str(uid)
+        except (ValueError, OSError):
+            pass
+        parent = cfg.parent.name
+        if parent and parent.lower() != "scripts":
+            return parent
+    scripts_dir = root / "SPT" / "user" / "mods" / "fika-server" / "assets" / "scripts"
+    if scripts_dir.is_dir():
+        for child in scripts_dir.iterdir():
+            if child.is_dir() and child.name:
+                return child.name
+    return None
+
+
+def _find_headless_dll(root: Path) -> Path | None:
+    for name in (FIKA_HEADLESS_DLL, FIKA_HEADLESS_DLL + ".disabled"):
+        found = _find_files(root, name, exclude_bepinex=False, max_depth=5)
+        if found:
+            return found[0]
+    return None
+
+
+def _headless_disabled_path(path: Path) -> Path:
+    return path if path.name.endswith(".disabled") else path.with_name(path.name + ".disabled")
+
+
+def create_headless_copy(
+    source: Path,
+    dest: Path,
+    *,
+    log: LogFn,
+    on_progress: Callable[[float, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> Path:
+    """用 NTFS 硬链接快速创建无头副本，并分离需要独立修改的配置文件。
+
+    若文件系统不支持硬链接，则回退为普通复制。
+    """
+    if dest.resolve() == source.resolve():
+        raise ValueError("无头副本目录不能与主目录相同")
+    dest.mkdir(parents=True, exist_ok=True)
+    files = [(p, p.relative_to(source)) for p in source.rglob("*") if p.is_file()]
+    linked = 0
+    copied = 0
+    for idx, (src, rel) in enumerate(files, 1):
+        if cancel_check and cancel_check():
+            raise InterruptedError("用户取消了创建无头副本")
+        dst = dest / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            _detach_if_linked(dst)
+            continue
+        try:
+            os.link(src, dst)
+            linked += 1
+        except OSError:
+            shutil.copy2(src, dst)
+            copied += 1
+        if on_progress:
+            on_progress(idx / max(len(files), 1) * 100, f"创建无头副本 · {rel.name}")
+    for rel in _DETACH_REL:
+        _detach_if_linked(dest / rel)
+    if copied:
+        log(f"已创建无头副本：{dest}（{linked} 个硬链接 + {copied} 个复制文件）", "warn")
+    else:
+        log(f"已通过 NTFS 硬链接创建无头副本：{dest}（几乎不占额外磁盘空间）", "ok")
+    return dest
+
+
+def configure_headless(
+    root: Path,
+    ip: str,
+    port: int,
+    *,
+    alias: str = "Headless-1",
+    headless_dir: Path | None = None,
+    log: LogFn,
+) -> list[Path]:
+    """一次性完成 Fika Headless 所需的全部配置修改与文件就位。"""
+    patched: list[Path] = []
+    bases = [root] + ([headless_dir] if headless_dir and headless_dir != root else [])
+
+    # 1) fika.jsonc：amount / generate / forceIp / aliases
+    for fika_cfg in _find_files(root, "fika.jsonc"):
+        try:
+            data = load_jsonc(fika_cfg)
+            backup_file(fika_cfg)
+            headless = data.setdefault("headless", {})
+            profiles = headless.setdefault("profiles", {})
+            profiles["amount"] = max(1, int(profiles.get("amount", 0) or 0))
+            scripts = headless.setdefault("scripts", {})
+            scripts["generate"] = True
+            scripts["forceIp"] = f"https://{ip}:{port}"
+            aliases = profiles.setdefault("aliases", {})
+            uid = _detect_headless_uid(root)
+            if uid and not aliases:
+                aliases[uid] = alias
+            dump_json(fika_cfg, data)
+            patched.append(fika_cfg)
+            log(
+                f"Headless 参数已写入：{fika_cfg.relative_to(root)} → amount={profiles['amount']}, "
+                f"generate=True, forceIp={scripts['forceIp']}"
+                + (f", alias={alias}" if uid and aliases else ""),
+                "ok",
+            )
+        except (ValueError, OSError) as exc:
+            log(f"[警告] 配置 fika.jsonc 失败：{exc}", "warn")
+
+    # 2) HeadlessConfig.json → 游戏根目录与无头副本根目录
+    for cfg in _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8):
+        for base in bases:
+            dst = base / HEADLESS_CONFIG_FILE
+            if cfg.resolve() != dst.resolve():
+                backup_file(dst)
+                shutil.copy2(cfg, dst)
+                patched.append(dst)
+                log(f"已就位 {HEADLESS_CONFIG_FILE} → {dst}", "ok")
+
+    # 3) Start_headless_*.ps1 的 BackendUrl
+    seen_ps1: set[Path] = set()
+    for base in bases:
+        for ps1 in _find_glob(base, "Start_headless_*.ps1", max_depth=8):
+            if ps1.resolve() in seen_ps1:
+                continue
+            seen_ps1.add(ps1.resolve())
+            try:
+                text = ps1.read_text(encoding="utf-8-sig")
+                new_text, count = re.subn(
+                    r'(BackendUrl\s*=\s*")[^"]*(")',
+                    lambda m: f"{m.group(1)}https://{ip}:{port}{m.group(2)}",
+                    text,
+                )
+                if count:
+                    backup_file(ps1)
+                    ps1.write_text(new_text, encoding="utf-8")
+                    patched.append(ps1)
+                    log(f"已更新无头启动脚本：{ps1.relative_to(base)} → https://{ip}:{port}", "ok")
+            except OSError as exc:
+                log(f"[警告] 处理 {ps1} 失败：{exc}", "warn")
+
+    # 4) Fika.Headless.dll：主客户端保持禁用，无头副本启用
+    dll = _find_headless_dll(root)
+    if dll:
+        disabled = _headless_disabled_path(dll)
+        if dll.is_file() and dll.resolve() != disabled.resolve():
+            backup_file(disabled)
+            dll.replace(disabled)
+            log(f"主客户端已禁用 {FIKA_HEADLESS_DLL}（避免日常启动进入无头模式）", "ok")
+        if headless_dir and headless_dir != root:
+            target_dll = headless_dir / FIKA_PLUGIN_DIR / FIKA_HEADLESS_DLL
+            hd_disabled = headless_dir / FIKA_PLUGIN_DIR / (FIKA_HEADLESS_DLL + ".disabled")
+            if hd_disabled.is_file():
+                _detach_if_linked(hd_disabled)
+                hd_disabled.replace(target_dll)
+            elif not target_dll.is_file() and disabled.is_file():
+                target_dll.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(disabled, target_dll)
+            log(f"无头副本已启用 {FIKA_HEADLESS_DLL}：{headless_dir}", "ok")
+
+    # 5) 一键启动脚本（无头副本优先）
+    launcher_base = headless_dir or root
+    manager = _find_files(launcher_base, HEADLESS_MANAGER_EXE, exclude_bepinex=False, max_depth=3)
+    bat = launcher_base / "Start_Headless.bat"
+    if manager:
+        bat.write_text(
+            "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
+            f'cd /d "{manager[0].parent}"\r\n'
+            f'echo Starting Fika Headless Manager (Backend https://{ip}:{port})...\r\n'
+            f'"{manager[0].name}"\r\n'
+            "pause\r\n",
+            encoding="utf-8",
+        )
+        patched.append(bat)
+        log(f"已生成无头启动脚本：{bat}", "ok")
+    else:
+        log(
+            f"未检测到 {HEADLESS_MANAGER_EXE}：请用官方 Fika-Installer 执行 "
+            "Advanced options → Install Fika Headless 生成无头端后，再启动 Fika Headless Manager",
+            "warn",
+        )
+    return patched

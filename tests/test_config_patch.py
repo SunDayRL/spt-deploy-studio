@@ -1,0 +1,92 @@
+"""配置补丁与路径安全测试。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from spt_deploy_studio.core.archive import _safe_target
+from spt_deploy_studio.core.config_patch import (
+    load_jsonc,
+    patch_client_launcher,
+    patch_server_for_lan,
+    strip_jsonc_comments,
+)
+from spt_deploy_studio.core.environment import is_ascii_path, is_valid_ipv4
+from spt_deploy_studio.core.paths import resolve_target_dir
+
+
+def test_strip_jsonc_comments_keeps_string_content() -> None:
+    text = '''
+    {
+        // 注释 "不是字符串"
+        "url": "https://127.0.0.1:6969", /* 行内注释 */
+        "enable": true,
+    }
+    '''
+    data = json.loads(strip_jsonc_comments(text))
+    assert data == {"url": "https://127.0.0.1:6969", "enable": True}
+
+
+def test_patch_server_for_lan(tmp_path: Path) -> None:
+    http = tmp_path / "SPT_Data" / "Server" / "configs" / "http.json"
+    http.parent.mkdir(parents=True)
+    http.write_text(json.dumps({"ip": "127.0.0.1", "port": 6969, "backendIp": "127.0.0.1", "backendPort": 6969}), encoding="utf-8")
+
+    db = tmp_path / "SPT_Data" / "Server" / "database" / "server.json"
+    db.parent.mkdir(parents=True)
+    db.write_text('{"backend": "https://127.0.0.1:6969"}', encoding="utf-8")
+
+    fika = tmp_path / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs" / "fika.jsonc"
+    fika.parent.mkdir(parents=True)
+    fika.write_text('{\n  // Fika 配置\n  "headless": {"profiles": {"amount": 0}, "scripts": {"generate": false, "forceIp": "https://127.0.0.1:6969"}}\n}', encoding="utf-8")
+
+    logs: list[str] = []
+    patched = patch_server_for_lan(tmp_path, "192.168.1.45", 6969, logs.append)
+    assert len(patched) == 3
+    assert load_jsonc(http)["backendIp"] == "192.168.1.45"
+    assert load_jsonc(http)["ip"] == "0.0.0.0"
+    assert "192.168.1.45" in db.read_text(encoding="utf-8")
+    fika_data = load_jsonc(fika)
+    assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
+    assert fika_data["headless"]["profiles"]["amount"] == 1
+    assert (http.with_name(http.name + ".spt_deploy_bak")).is_file()
+
+
+def test_patch_client_launcher(tmp_path: Path) -> None:
+    cfg = tmp_path / "user" / "launcher" / "config.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('{"backendUrl": "https://127.0.0.1:6969"}', encoding="utf-8")
+    patched = patch_client_launcher(tmp_path, "192.168.1.45", 6969, lambda _m: None)
+    assert patched == [cfg]
+    assert "192.168.1.45" in cfg.read_text(encoding="utf-8")
+
+
+def test_safe_target_rejects_traversal() -> None:
+    dest = Path("E:/EFT")
+    assert _safe_target(dest, "BepInEx/plugins/fika/Fika.Core.dll") == dest / "BepInEx/plugins/fika/Fika.Core.dll"
+    for bad in ("../evil.txt", "/etc/passwd", "C:/Windows/win.ini"):
+        try:
+            _safe_target(dest, bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"应拒绝非法路径：{bad}")
+
+
+def test_resolve_target_dir_uses_client_archive_stem() -> None:
+    assert resolve_target_dir(Path(r"C:\EFT"), Path(r"D:\dl\1.3.5.1.48982.zip")) == Path(
+        r"C:\EFT\1.3.5.1.48982"
+    )
+    assert resolve_target_dir(Path(r"C:\EFT"), Path(r"D:\dl\client:beta.7z")) == Path(
+        r"C:\EFT\client_beta"
+    )
+    assert resolve_target_dir(Path(r"C:\EFT"), None) == Path(r"C:\EFT")
+
+
+def test_path_and_ip_validation() -> None:
+    assert is_ascii_path(r"E:\EFT")
+    assert not is_ascii_path(r"E:\逃离塔科夫")
+    assert is_valid_ipv4("192.168.1.45")
+    assert not is_valid_ipv4("127.0.0.1")
+    assert not is_valid_ipv4("999.1.1.1")
