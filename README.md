@@ -1,4 +1,4 @@
-﻿# SPT Deploy Studio
+# SPT Deploy Studio
 
 面向 **SPT / SPTushonka 5.0.0（EFT 1.3.5.1-48982）** 的现代化 PyQt6 桌面部署工具，支持：
 
@@ -8,6 +8,7 @@
 - **Fika 模组包 / 修复 DLL 自动装配**：支持把社区 Fika 3.0 包解压合并到 `BepInEx` 与 `SPT`，并安全替换 `Fika.Core.dll`（自动备份原文件）。
 - **环境检测与工具**：逐项检测 7-Zip / .NET 10 / ASP.NET Core 10，缺失项可直接打开官方下载页；列出本机 IPv4 并可一键填入/复制；「我是服务端 PC A / 我是客户端 PC B」明确区分 IP 含义，可对已部署目录只重新应用 IP 配置而无需重新解压。
 - **版本自动识别**：侧边栏根据所选客户端/服务端/Fika 压缩包名，以及已部署目录中的 `EscapeFromTarkov.exe` / `SPT.Server.exe` / `Fika.Core.dll` PE 版本资源与 SPT 配置，动态显示 EFT / SPT / Fika 版本与 build 号。
+- **Mod 清单（不自动下载）**：扫描已部署目录中的客户端 Mod（`BepInEx\plugins`）与服务端 Mod（`SPT\user\mods`），可把已安装列表一键设为「我的常用 Mod 清单」，手动增删改条目，换版本后逐项核对已安装 / 未安装 / 部分缺失 / 版本不一致，并可导入导出 JSON 清单与逐项勾选的 TXT/Markdown 清单。清单默认保存在 `%LOCALAPPDATA%\SPT Deploy Studio\mod_list.json`，绝不会自动下载或安装任何第三方 Mod。
 
 ## 目录结构
 
@@ -26,11 +27,17 @@ spt-deploy-studio/
 │   │   ├── config_patch.py  # JSON / JSONC 配置修改、备份、防火墙
 │   │   ├── deployer.py      # 部署流程编排
 │   │   ├── environment.py   # 环境检测
+│   │   ├── modlist.py       # Mod 清单扫描 / 比对 / JSON 与文本导出
+│   │   ├── paths.py         # 版本子目录解析
+│   │   ├── version_detect.py# EFT / SPT / Fika 版本识别
 │   │   └── report.py        # 部署说明生成
 │   └── ui/
 │       ├── theme.py         # 暗色现代化 QSS
 │       ├── widgets.py       # 自定义控件
 │       └── main_window.py   # 主窗口
+├── assets/icon.ico
+├── scripts/build_exe.py     # PyInstaller 打包入口
+├── SPTDeployStudio.spec     # 便携 PyInstaller spec
 └── tests/
 ```
 

@@ -301,6 +301,33 @@ QToolTip {
     padding: 6px 8px;
     border-radius: 6px;
 }
+
+QTableWidget {
+    background: #0b101a;
+    alternate-background-color: #0e1624;
+    gridline-color: #1f2c43;
+    border: 1px solid #223049;
+    border-radius: 8px;
+    color: #d3def2;
+    selection-background-color: #1d3b5f;
+    selection-color: #ffffff;
+}
+QTableWidget::item {
+    padding: 4px 7px;
+}
+QHeaderView::section {
+    background: #172135;
+    color: #9fb0cf;
+    border: 0 solid transparent;
+    border-bottom: 1px solid #2a3a56;
+    border-right: 1px solid #223049;
+    padding: 6px 8px;
+    font-weight: 600;
+}
+QTableCornerButton::section {
+    background: #172135;
+    border: 0 solid transparent;
+}
 """
 
 

@@ -110,6 +110,7 @@ class Sidebar(QFrame):
         for key, text in (
             ("standalone", "  单机部署"),
             ("fika", "  Fika 部署"),
+            ("mods", "  Mod 清单"),
             ("environment", "  环境检测与工具"),
         ):
             btn = QPushButton(text)
@@ -154,7 +155,8 @@ class PathLineEdit(QLineEdit):
     """支持拖入文件或目录的 QLineEdit。"""
 
     def __init__(self, placeholder: str = "", parent: QWidget | None = None) -> None:
-        super().__init__(placeholder, parent)
+        super().__init__(parent)
+        self.setPlaceholderText(placeholder)
         self.setAcceptDrops(True)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
