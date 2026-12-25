@@ -110,14 +110,16 @@ def test_fika_host_deploy(tmp_path: Path) -> None:
     assert json.loads(http.read_text(encoding="utf-8"))["backendIp"] == "192.168.1.45"
     assert "192.168.1.45" in (target / "SPT部署说明.txt").read_text(encoding="utf-8")
 
-    # Headless 全量自动化：副本、DLL 分离、forceIp / amount / alias、启动脚本
-    headless_dir = target.parent / (target.name + "-Headless")
-    assert report.headless_dir == headless_dir
-    assert (headless_dir / "BepInEx" / "plugins" / "fika" / "Fika.Headless.dll").is_file()
-    assert not (target / "BepInEx" / "plugins" / "fika" / "Fika.Headless.dll").exists()
-    assert (target / "BepInEx" / "plugins" / "fika" / "Fika.Headless.dll.disabled").is_file()
-    assert (headless_dir / "Start_Headless.bat").is_file()
-    assert (headless_dir / "HeadlessConfig.json").is_file()
+    # Remote Headless（官方 PC A 方式）：Headless 直接装入当前 SPT 目录，不再创建 -Headless 副本
+    assert report.headless_dir == target
+    assert report.headless_ready is True
+    sibling = target.parent / (target.name + "-Headless")
+    assert not sibling.exists()
+    assert (target / "BepInEx" / "plugins" / "fika" / "Fika.Headless.dll").is_file()
+    assert not (target / "BepInEx" / "plugins" / "fika" / "Fika.Headless.dll.disabled").exists()
+    assert (target / "FikaHeadlessManager.exe").is_file()
+    assert (target / "Start_Headless.bat").is_file()
+    assert (target / "HeadlessConfig.json").is_file()
     fika_cfg = target / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs" / "fika.jsonc"
     from spt_deploy_studio.core.config_patch import load_jsonc
     fika_data = load_jsonc(fika_cfg)

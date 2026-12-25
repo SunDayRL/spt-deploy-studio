@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from spt_deploy_studio.constants import CLIENT_EXE, FIKA_CORE_DLL, SERVER_EXE
+from spt_deploy_studio.constants import CLIENT_EXE, FIKA_CORE_DLL, SERVER_EXE, SERVER_RUNTIME_DIR
 from spt_deploy_studio.core.archive import find_in_tree
 from spt_deploy_studio.core.config_patch import strip_jsonc_comments
 
@@ -110,15 +110,61 @@ def detect_from_filename(path: Path | None, *, kind: str = "auto") -> VersionInf
     return info
 
 
+def _candidate_install_roots(root: Path) -> list[Path]:
+    """返回版本根目录候选：当前目录；若当前目录是只含一个版本子目录的基础目录也兼容。
+
+    只检查根目录和它的直接子目录，绝不再向下递归整棵游戏目录。
+    """
+    roots = [root]
+    if (root / CLIENT_EXE).is_file():
+        return roots
+    try:
+        children = [
+            p
+            for p in root.iterdir()
+            if p.is_dir()
+            and not p.name.lower().endswith("-headless")
+            and (p / CLIENT_EXE).is_file()
+        ]
+    except OSError:
+        children = []
+    if len(children) == 1:
+        roots.insert(0, children[0])
+    return roots
+
+
+def _spt_version_from_config(cfg: Path) -> str:
+    try:
+        data = json.loads(strip_jsonc_comments(cfg.read_text(encoding="utf-8-sig", errors="ignore")))
+    except (ValueError, OSError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    for key in ("sptVersion", "spt_version", "version", "Version"):
+        val = data.get(key)
+        if isinstance(val, str) and re.match(r"^\d+\.\d+\.\d+", val):
+            return _clean_spt_version(val)
+    return ""
+
+
 def detect_from_deployment(root: Path | None) -> VersionInfo:
-    """从已部署目录中的 exe/dll 版本资源和 SPT 配置识别版本。"""
+    """从已部署目录中的 exe/dll 版本资源和 SPT 配置识别版本。
+
+    性能约束：界面线程在每次输入路径/勾选选项时都会调用本函数，因此不得对整棵游戏目录
+    做多轮递归。优先检查已知位置；配置兜底只扫描 SPT_Data，Fika 兜底只扫描 BepInEx\\plugins。
+    """
     info = VersionInfo()
     if not root or not root.is_dir():
         return info
 
-    client = find_in_tree(root, CLIENT_EXE, max_depth=3)
+    bases = _candidate_install_roots(root)
+
+    client = next((p for base in bases if (p := base / CLIENT_EXE).is_file()), None)
+    if client is None:
+        found = find_in_tree(root, CLIENT_EXE, max_depth=1)
+        client = found[0] if found else None
     if client:
-        ver = _pe_version(client[0])
+        ver = _pe_version(client)
         if ver:
             info.game = ver
             m = _EFT_RE.search(ver)
@@ -126,29 +172,90 @@ def detect_from_deployment(root: Path | None) -> VersionInfo:
                 info.game = m.group(1) + (f".{m.group(2)}" if m.group(2) else "")
                 info.build = m.group(2) or info.build
 
-    server = find_in_tree(root, SERVER_EXE, max_depth=4)
+    server: Path | None = None
+    for base in bases:
+        for candidate in (base / SERVER_RUNTIME_DIR / SERVER_EXE, base / SERVER_EXE):
+            if candidate.is_file():
+                server = candidate
+                break
+        if server is not None:
+            break
+    if server is None:
+        found = find_in_tree(root, SERVER_EXE, max_depth=2)
+        server = found[0] if found else None
     if server:
-        ver = _pe_version(server[0])
+        ver = _pe_version(server)
         if ver:
             info.spt = _clean_spt_version(ver)
+
     if not info.spt:
-        for cfg in find_in_tree(root, "core.json", max_depth=6) + find_in_tree(root, "server.json", max_depth=6):
-            try:
-                data = json.loads(strip_jsonc_comments(cfg.read_text(encoding="utf-8-sig", errors="ignore")))
-                if isinstance(data, dict):
-                    for key in ("sptVersion", "spt_version", "version", "Version"):
-                        val = data.get(key)
-                        if isinstance(val, str) and re.match(r"^\d+\.\d+\.\d+", val):
-                            info.spt = _clean_spt_version(val)
+        config_bases = list(bases)
+        if server is not None:
+            server_base = server.parent.parent
+            if server_base not in config_bases:
+                config_bases.append(server_base)
+        known_rel_paths = (
+            "SPT_Data/Server/database/core.json",
+            "SPT_Data/Server/configs/core.json",
+            "SPT_Data/Server/database/server.json",
+            "SPT_Data/Server/configs/server.json",
+        )
+        for base in config_bases:
+            for data_root in (base / SERVER_RUNTIME_DIR, base):
+                for rel in known_rel_paths:
+                    cfg = data_root / rel
+                    if cfg.is_file():
+                        info.spt = _spt_version_from_config(cfg)
+                        if info.spt:
                             break
                 if info.spt:
                     break
-            except (ValueError, OSError):
-                continue
+            if info.spt:
+                break
+        if not info.spt:
+            # 非标准布局的兜底：只搜索 SPT_Data 小目录，绝不扫整个游戏根
+            data_roots: list[Path] = []
+            for base in config_bases:
+                for data_root in (base / SERVER_RUNTIME_DIR / "SPT_Data", base / "SPT_Data"):
+                    if data_root.is_dir() and data_root not in data_roots:
+                        data_roots.append(data_root)
+            for data_root in data_roots:
+                for name in ("core.json", "server.json"):
+                    for cfg in find_in_tree(data_root, name, max_depth=3):
+                        info.spt = _spt_version_from_config(cfg)
+                        if info.spt:
+                            break
+                    if info.spt:
+                        break
+                if info.spt:
+                    break
 
-    fika_dll = find_in_tree(root, FIKA_CORE_DLL, max_depth=5)
+    fika_dll: Path | None = None
+    for base in bases:
+        plugins_dir = base / "BepInEx" / "plugins"
+        if not plugins_dir.is_dir():
+            continue
+        for candidate in (
+            plugins_dir / "Fika" / FIKA_CORE_DLL,
+            plugins_dir / "fika" / FIKA_CORE_DLL,
+            plugins_dir / FIKA_CORE_DLL,
+        ):
+            if candidate.is_file():
+                fika_dll = candidate
+                break
+        if fika_dll is not None:
+            break
+    if fika_dll is None:
+        # 插件目录通常只有几十到几百个文件，有限深度搜索足够且远远快于遍历游戏根
+        for base in bases:
+            plugins_dir = base / "BepInEx" / "plugins"
+            if plugins_dir.is_dir():
+                found = find_in_tree(plugins_dir, FIKA_CORE_DLL, max_depth=3)
+                if found:
+                    fika_dll = found[0]
+                    break
     if fika_dll:
-        ver = _pe_version(fika_dll[0])
+        ver = _pe_version(fika_dll)
         if ver:
             info.fika = _clean_spt_version(ver)
 

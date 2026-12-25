@@ -195,6 +195,9 @@ class FieldCard(QFrame):
         self.kind = kind
         self.file_filter = file_filter
         self.required = required
+        self.default_hint = hint
+        self.default_placeholder = placeholder
+        self.hint_label: QLabel | None = None
         self.setAcceptDrops(True)
 
         layout = QVBoxLayout(self)
@@ -204,6 +207,7 @@ class FieldCard(QFrame):
         head = QHBoxLayout()
         title = QLabel(label + ("  *" if required else ""))
         title.setObjectName("fieldLabel")
+        self.title_label = title
         self.badge = QLabel("")
         self.badge.setObjectName("hint")
         self.badge.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -217,6 +221,7 @@ class FieldCard(QFrame):
             desc.setObjectName("hint")
             desc.setWordWrap(True)
             desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.hint_label = desc
             layout.addWidget(desc)
 
         row = QHBoxLayout()
@@ -325,13 +330,14 @@ class StepList(QFrame):
 
     def set_status(self, index: int, status: str) -> None:
         if 0 <= index < len(self.rows):
-            icon = {"pending": "○", "running": "◉", "done": "✓", "skipped": "—", "error": "✕"}.get(status, "○")
+            icon = {"pending": "○", "running": "◉", "done": "✓", "skipped": "—", "error": "✕", "cancelled": "⏸"}.get(status, "○")
             color = {
                 "pending": "#6f819e",
                 "running": "#60a5fa",
                 "done": "#34d399",
                 "skipped": "#5b6a84",
                 "error": "#f87171",
+                "cancelled": "#fbbf24",
             }.get(status, "#6f819e")
             self.rows[index].setText(f"{icon}  {STEP_LABELS[index]}")
             self.rows[index].setStyleSheet(f"color: {color}; font-size: 9pt;")

@@ -13,7 +13,7 @@ from spt_deploy_studio.core.config_patch import (
     strip_jsonc_comments,
 )
 from spt_deploy_studio.core.environment import is_ascii_path, is_valid_ipv4
-from spt_deploy_studio.core.paths import resolve_target_dir
+from spt_deploy_studio.core.paths import is_network_path, resolve_target_dir
 
 
 def test_strip_jsonc_comments_keeps_string_content() -> None:
@@ -90,3 +90,11 @@ def test_path_and_ip_validation() -> None:
     assert is_valid_ipv4("192.168.1.45")
     assert not is_valid_ipv4("127.0.0.1")
     assert not is_valid_ipv4("999.1.1.1")
+
+
+def test_is_network_path_detects_unc_paths() -> None:
+    assert is_network_path(r"\\192.168.0.106\eft_server\Client.1.3.5.1.48982")
+    assert is_network_path("//server/share/Client")
+    assert not is_network_path(r"C:\EFT\Client")
+    assert not is_network_path("relative/path")
+    assert not is_network_path(None)

@@ -23,6 +23,8 @@ from spt_deploy_studio.core.archive import extract_archive, merge_tree
 
 LogFn = Callable[[str], None]
 
+HEADLESS_COPY_MARKER = ".spt_deploy_headless_complete"
+
 
 def backup_file(path: Path) -> Path | None:
     if not path.is_file():
@@ -30,6 +32,8 @@ def backup_file(path: Path) -> Path | None:
     backup = path.with_name(path.name + ".spt_deploy_bak")
     if not backup.exists():
         shutil.copy2(path, backup)
+    # 无头客户端目录与主目录可能通过硬链接共享文件；写入前先断开，避免改一端影响另一端。
+    _detach_if_linked(path)
     return backup
 
 
@@ -346,7 +350,7 @@ def install_fika_pack(
         disabled = headless_dll if headless_dll.name.endswith(".disabled") else headless_dll.with_name(headless_dll.name + ".disabled")
         backup_file(disabled)
         headless_dll.rename(disabled)
-        log(f"已禁用主客户端的 {FIKA_HEADLESS_DLL}（改为 .dll.disabled），无头副本需单独启用")
+        log(f"已禁用主客户端的 {FIKA_HEADLESS_DLL}（改为 .dll.disabled），独立无头客户端目录需单独启用")
 
     return changed
 
@@ -452,38 +456,74 @@ def create_headless_copy(
     on_progress: Callable[[float, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Path:
-    """用 NTFS 硬链接快速创建无头副本，并分离需要独立修改的配置文件。
+    """用 NTFS 硬链接快速准备独立无头客户端目录，并分离需要独立修改的配置文件。
 
-    若文件系统不支持硬链接，则回退为普通复制。
+    - 只复制/链接主游戏目录，不修改主目录；
+    - 已存在的文件会跳过（已完成上次取消前的进度），缺失文件会补齐，可安全重跑；
+    - 全部完成后写入完成标记；未完成（例如被取消）时不写标记，下次会补齐而不是把半成品当成可用副本；
+    - 若文件系统不支持硬链接，则回退为普通复制（先写临时文件再原子替换，避免留下半截文件）。
     """
     if dest.resolve() == source.resolve():
-        raise ValueError("无头副本目录不能与主目录相同")
+        raise ValueError("独立无头客户端目录不能与主目录相同")
+    if source.resolve() in dest.resolve().parents:
+        raise ValueError("独立无头客户端目录不能放在主游戏目录内部")
     dest.mkdir(parents=True, exist_ok=True)
-    files = [(p, p.relative_to(source)) for p in source.rglob("*") if p.is_file()]
+    files = [
+        (p, p.relative_to(source))
+        for p in source.rglob("*")
+        if p.is_file() and p.name != HEADLESS_COPY_MARKER
+    ]
     linked = 0
     copied = 0
+    reused = 0
     for idx, (src, rel) in enumerate(files, 1):
         if cancel_check and cancel_check():
-            raise InterruptedError("用户取消了创建无头副本")
+            raise InterruptedError("用户取消了准备无头客户端；再次部署会自动补齐未完成的文件")
         dst = dest / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists():
+            if dst.is_dir():
+                raise RuntimeError(f"无头客户端目录存在同名文件夹，无法写入文件：{dst}")
+            try:
+                if dst.stat().st_size == src.stat().st_size:
+                    reused += 1
+                    if on_progress:
+                        on_progress(idx / max(len(files), 1) * 100, f"校验无头客户端 · {rel.name}")
+                    continue
+            except OSError:
+                pass
+            # 之前复制中断可能留下不完整文件：删除后重新建立
+            dst.unlink()
             _detach_if_linked(dst)
-            continue
         try:
             os.link(src, dst)
             linked += 1
         except OSError:
-            shutil.copy2(src, dst)
+            tmp = dst.with_name(dst.name + ".spt_deploy_tmp")
+            try:
+                shutil.copy2(src, tmp)
+                os.replace(tmp, dst)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
             copied += 1
         if on_progress:
-            on_progress(idx / max(len(files), 1) * 100, f"创建无头副本 · {rel.name}")
+            on_progress(idx / max(len(files), 1) * 100, f"准备无头客户端 · {rel.name}")
     for rel in _DETACH_REL:
         _detach_if_linked(dest / rel)
+    (dest / HEADLESS_COPY_MARKER).write_text("completed\n", encoding="utf-8")
+    if reused:
+        log(
+            f"已复用并补齐无头客户端目录：{dest}（复用 {reused} 个已有文件，新增 {linked + copied} 个）",
+            "ok",
+        )
     if copied:
-        log(f"已创建无头副本：{dest}（{linked} 个硬链接 + {copied} 个复制文件）", "warn")
-    else:
-        log(f"已通过 NTFS 硬链接创建无头副本：{dest}（几乎不占额外磁盘空间）", "ok")
+        log(f"已准备无头客户端目录：{dest}（{linked} 个硬链接 + {copied} 个复制文件）", "warn")
+    elif not reused:
+        log(f"已通过 NTFS 硬链接准备无头客户端目录：{dest}（几乎不占额外磁盘空间）", "ok")
     return dest
 
 
@@ -494,9 +534,16 @@ def configure_headless(
     *,
     alias: str = "Headless-1",
     headless_dir: Path | None = None,
+    headless_in_root: bool = False,
     log: LogFn,
 ) -> list[Path]:
-    """一次性完成 Fika Headless 所需的全部配置修改与文件就位。"""
+    """一次性完成 Fika Headless 所需的全部配置修改与文件就位。
+
+    headless_in_root=True 表示当前 root 本身就是专用的无头客户端目录（官方 Remote Headless
+    方式：Fika Headless 直接装进服务端主机的 SPT+Fika 游戏目录），此时 Fika.Headless.dll
+    应在 root 中保持启用。False 时 root 是日常游戏客户端，Headless.DLL 在 root 中禁用，
+    只在使用独立无头客户端目录时于无头目录启用。
+    """
     patched: list[Path] = []
     bases = [root] + ([headless_dir] if headless_dir and headless_dir != root else [])
 
@@ -526,7 +573,7 @@ def configure_headless(
         except (ValueError, OSError) as exc:
             log(f"[警告] 配置 fika.jsonc 失败：{exc}", "warn")
 
-    # 2) HeadlessConfig.json → 游戏根目录与无头副本根目录
+    # 2) HeadlessConfig.json → 游戏根目录与独立无头客户端目录
     for cfg in _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8):
         for base in bases:
             dst = base / HEADLESS_CONFIG_FILE
@@ -558,36 +605,51 @@ def configure_headless(
             except OSError as exc:
                 log(f"[警告] 处理 {ps1} 失败：{exc}", "warn")
 
-    # 4) Fika.Headless.dll：主客户端保持禁用，无头副本启用
-    # 三分包模型下 headless 包直接装到无头副本；合并包模型下可能先落主客户端再转移
-    root_dll = _find_headless_dll(root)
-    source_disabled: Path | None = None
-    if root_dll:
-        disabled = _headless_disabled_path(root_dll)
-        if root_dll.is_file() and root_dll.resolve() != disabled.resolve():
-            backup_file(disabled)
-            root_dll.replace(disabled)
-            log(f"主客户端已禁用 {FIKA_HEADLESS_DLL}（避免日常启动进入无头模式）", "ok")
-        source_disabled = disabled
+    # 4) Fika.Headless.dll：
+    #    - Remote Headless（headless_in_root=True）：root 就是专用无头客户端，必须保持启用；
+    #    - 独立无头客户端目录（Local Headless / 显式指定独立目录）：root 保持禁用，仅无头目录启用。
+    if headless_in_root:
+        enabled = _find_files(root, FIKA_HEADLESS_DLL, exclude_bepinex=False, max_depth=6)
+        if not enabled:
+            disabled_files = _find_files(
+                root, FIKA_HEADLESS_DLL + ".disabled", exclude_bepinex=False, max_depth=6
+            )
+            for disabled_dll in disabled_files:
+                _detach_if_linked(disabled_dll)
+                target_dll = disabled_dll.with_name(FIKA_HEADLESS_DLL)
+                disabled_dll.replace(target_dll)
+                enabled.append(target_dll)
+        if enabled:
+            log(f"服务端主机（无头客户端）目录已启用 {FIKA_HEADLESS_DLL}：{root}", "ok")
+    else:
+        root_dll = _find_headless_dll(root)
+        if root_dll:
+            disabled = _headless_disabled_path(root_dll)
+            if root_dll.is_file() and root_dll.resolve() != disabled.resolve():
+                backup_file(disabled)
+                root_dll.replace(disabled)
+                log(f"主客户端已禁用 {FIKA_HEADLESS_DLL}（避免日常启动进入无头模式）", "ok")
 
-    if headless_dir and headless_dir != root:
-        target_dll = headless_dir / FIKA_PLUGIN_DIR / FIKA_HEADLESS_DLL
-        hd_disabled = headless_dir / FIKA_PLUGIN_DIR / (FIKA_HEADLESS_DLL + ".disabled")
-        if hd_disabled.is_file():
-            _detach_if_linked(hd_disabled)
-            hd_disabled.replace(target_dll)
-        elif not target_dll.is_file() and source_disabled and source_disabled.is_file():
-            target_dll.parent.mkdir(parents=True, exist_ok=True)
-            _detach_if_linked(source_disabled)
-            shutil.copy2(source_disabled, target_dll)
-        if target_dll.is_file():
-            log(f"无头副本已启用 {FIKA_HEADLESS_DLL}：{headless_dir}", "ok")
+        if headless_dir and headless_dir != root:
+            enabled = _find_files(headless_dir, FIKA_HEADLESS_DLL, exclude_bepinex=False, max_depth=6)
+            if not enabled:
+                disabled_files = _find_files(
+                    headless_dir, FIKA_HEADLESS_DLL + ".disabled", exclude_bepinex=False, max_depth=6
+                )
+                for disabled_dll in disabled_files:
+                    _detach_if_linked(disabled_dll)
+                    target_dll = disabled_dll.with_name(FIKA_HEADLESS_DLL)
+                    disabled_dll.replace(target_dll)
+                    enabled.append(target_dll)
+            if enabled:
+                log(f"无头客户端目录已启用 {FIKA_HEADLESS_DLL}：{headless_dir}", "ok")
 
-    # 5) 一键启动脚本（无头副本优先）
+    # 5) 一键启动脚本（无头客户端目录优先）
     launcher_base = headless_dir or root
     manager = _find_files(launcher_base, HEADLESS_MANAGER_EXE, exclude_bepinex=False, max_depth=3)
     bat = launcher_base / "Start_Headless.bat"
     if manager:
+        _detach_if_linked(bat)
         bat.write_text(
             "@echo off\r\n"
             "chcp 65001 >nul\r\n"
@@ -601,7 +663,7 @@ def configure_headless(
         log(f"已生成无头启动脚本：{bat}", "ok")
     else:
         log(
-            f"未检测到 {HEADLESS_MANAGER_EXE}：请从 project-fika/Fika-Headless-Manager 下载并放到无头副本根目录"
+            f"未检测到 {HEADLESS_MANAGER_EXE}：请从 project-fika/Fika-Headless-Manager 下载并放到无头客户端根目录"
             "（可在 UI 的 Headless Manager 字段点「下载」）",
             "warn",
         )

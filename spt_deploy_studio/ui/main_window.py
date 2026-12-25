@@ -6,7 +6,7 @@ import os
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import QSettings, QStandardPaths, Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtCore import QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -95,6 +95,7 @@ from spt_deploy_studio.core.modlist import (
 )
 from spt_deploy_studio.core.paths import resolve_target_dir
 from spt_deploy_studio.core.version_detect import (
+    VersionInfo,
     detect_from_deployment,
     detect_from_filename,
     merge_versions,
@@ -108,14 +109,30 @@ class DeployWorker(QThread):
     progress_signal = pyqtSignal(float, str)
     step_signal = pyqtSignal(int, str)
     finished_signal = pyqtSignal(object)
+    confirm_signal = pyqtSignal(str, str)
 
     def __init__(self, config: DeployConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.config = config
         self._cancel = threading.Event()
+        self._confirm_event = threading.Event()
+        self._confirm_result = False
 
     def cancel(self) -> None:
         self._cancel.set()
+
+    def submit_confirm(self, accepted: bool) -> None:
+        self._confirm_result = accepted
+        self._confirm_event.set()
+
+    def _ask_confirm(self, title: str, message: str) -> bool:
+        """后台线程请求主线程显示确认对话框，并等待用户操作后再继续检测/取消。"""
+        self._confirm_event.clear()
+        self.confirm_signal.emit(title, message)
+        while not self._confirm_event.wait(0.1):
+            if self._cancel.is_set():
+                return False
+        return self._confirm_result
 
     def run(self) -> None:
         cb = DeployCallbacks(
@@ -123,6 +140,7 @@ class DeployWorker(QThread):
             progress=lambda pct, label: self.progress_signal.emit(pct, label),
             step=lambda idx, status: self.step_signal.emit(idx, status),
             cancel_check=self._cancel.is_set,
+            confirm=self._ask_confirm,
         )
         result = Deployer(self.config, cb).run()
         self.finished_signal.emit(result)
@@ -486,6 +504,7 @@ class MainWindow(QMainWindow):
         self._manifest_load_failed = False
         self._fika_pair_labels: list[QLabel] = []
         self._fika_role_labels: list[QLabel] = []
+        self._close_requested = False
 
         self._build_ui()
         self._connect_signals()
@@ -592,12 +611,53 @@ class MainWindow(QMainWindow):
             label = self.resolved_labels.get(key)
             if not label:
                 continue
+            existing_cb = self.existing_checkboxes.get(key)
+            using_existing = bool(existing_cb and existing_cb.isChecked())
             base, client = target_card.value(), client_card.value()
-            if base and client:
+            if using_existing:
+                if base:
+                    label.setText(f"实际部署到：{base}（直接使用已有目录：不解压、不按压缩包名建子目录）")
+                else:
+                    label.setText("已有目录模式：请选择已解压好的 SPT 游戏根目录（含 EscapeFromTarkov.exe）")
+            elif base and client:
                 label.setText(f"实际部署到：{resolve_target_dir(base, client)}（按客户端文件名区分版本）")
             else:
                 label.setText("实际部署路径：基础路径 \\ <客户端压缩包文件名>")
         self._update_sidebar_versions()
+
+    def _on_existing_mode_toggled(self, key: str, checked: bool | None = None) -> None:
+        checkbox = self.existing_checkboxes.get(key)
+        if checkbox is None:
+            return
+        using_existing = checkbox.isChecked() if checked is None else checked
+        if key == "standalone":
+            archive_cards = (self.c_standalone, self.s_standalone)
+            target, dir_title, normal_title = self.t_standalone, "已有 SPT 游戏目录", "基础部署目录"
+        elif key == "host":
+            archive_cards = (self.c_host, self.s_host)
+            target, dir_title, normal_title = self.t_host, "已有 SPT 游戏目录", "基础部署目录"
+        else:
+            archive_cards = (self.c_client, self.s_client)
+            target, dir_title, normal_title = self.t_client, "已有游戏客户端目录", "基础部署目录"
+        for card in archive_cards:
+            card.setVisible(not using_existing)
+        target.title_label.setText((dir_title if using_existing else normal_title) + "  *")
+        if using_existing:
+            existing_hint = (
+                "选择已经解压好的 SPT 游戏根目录（含 EscapeFromTarkov.exe 与服务端），不会再解压或按压缩包名创建版本子目录"
+                if key in ("standalone", "host")
+                else "选择已经解压好的游戏客户端根目录（含 EscapeFromTarkov.exe），不会再解压或按压缩包名创建版本子目录"
+            )
+        else:
+            existing_hint = ""
+        if target.hint_label is not None:
+            target.hint_label.setText(existing_hint if using_existing else target.default_hint)
+        target.line.setPlaceholderText(
+            r"如 E:\EFT\1.3.5.1.48982（含 EscapeFromTarkov.exe 的版本根目录）"
+            if using_existing
+            else target.default_placeholder
+        )
+        self._update_resolved_labels()
 
     def _update_sidebar_versions(self) -> None:
         idx = self.pages.currentIndex()
@@ -627,8 +687,21 @@ class MainWindow(QMainWindow):
             client = server = plug = fika_server = None
             base = self.reconf_target.value()
 
+        current_key = {0: "standalone", 1: "host" if self.fika_subpages.currentIndex() == 0 else "client"}.get(idx)
+        using_existing = bool(
+            current_key
+            and self.existing_checkboxes.get(current_key)
+            and self.existing_checkboxes[current_key].isChecked()
+        )
+        if using_existing:
+            client = server = None
         deployed = resolve_target_dir(base, client) if base and client else (base or None)
-        deployed_info = detect_from_deployment(deployed)
+        # 已有目录模式不做版本识别，也不在界面线程递归扫描目录；用户手动选的目录直接使用即可。
+        # 归档模式在尚未选齐压缩包时同样不扫描基础目录，避免输入路径/勾选选项时卡顿。
+        if using_existing or (idx in (0, 1) and not (base and client)):
+            deployed_info = VersionInfo()
+        else:
+            deployed_info = detect_from_deployment(deployed)
         primary_fika = plug or fika_server
         info = merge_versions(
             detect_from_filename(client, kind="client"),
@@ -867,9 +940,14 @@ class MainWindow(QMainWindow):
     def _build_pages(self) -> None:
         ARCHIVE_FILTER = "压缩包 (*.zip *.7z *.rar);;所有文件 (*.*)"
         FIKA_FILTER = "Fika 模组包或安装器 (*.zip *.7z *.rar *.exe);;所有文件 (*.*)"
+        self.existing_checkboxes: dict[str, QCheckBox] = {}
 
         # ---------- 单机 / 本地 Fika ----------
         p, lay = self._make_page("单机离线版部署", "纯单机只需客户端与服务端压缩包；如需本地联机或本地 Headless，可在下方启用「单机版 Fika 配置」。")
+        self.source_standalone = self._options_card([
+            ("existing_standalone", "使用已经解压好的 SPT 游戏目录（直接安装/更新 Fika 与 Headless，不再解压压缩包）", False),
+        ])
+        lay.addWidget(self.source_standalone)
         self._section(lay, "归档文件")
         self.c_standalone = FieldCard(
             "游戏客户端压缩包",
@@ -919,24 +997,32 @@ class MainWindow(QMainWindow):
         )
         self.server_standalone = FieldCard(
             "Fika Server · 服务端 Mod zip（单机版）",
-            "含 user\\mods\\fika-server → 合并到游戏根；必须与 Plugin 版本对应",
+            "官方 Fika-Server zip（3.x 为 SPT_Runtime\\user\\mods\\fika-server\\FikaServer.dll 等 DLL，旧版可为 package.json）→ 合并到服务端；必须与 Plugin 版本对应",
             file_filter=FIKA_FILTER,
             required=False,
             extra_button=("下载", self._dl_button("server_standalone", "server")),
         )
         self.headless_standalone = FieldCard(
-            "Fika Headless · 无头插件 zip（可选）",
-            "含 Fika.Headless.dll → 仅装到无头副本，不会污染日常客户端",
+            "Fika Headless · 无头插件 zip（勾选本地 Headless 时必装）",
+            "官方 Fika.Headless 是客户端 BepInEx 插件（README: Requires Fika-Plugin），含 Fika.Headless.dll → 只安装到独立无头客户端目录（不是服务端 Mod，不进日常客户端）",
             file_filter=FIKA_FILTER,
             required=False,
             extra_button=("下载", self._dl_button("headless_standalone", "headless")),
         )
         self.manager_standalone = FieldCard(
-            "Fika Headless Manager · 无头启动器 zip（本地 Headless 必需）",
-            "含 FikaHeadlessManager.exe → 放到无头副本根目录",
+            "Fika Headless Manager · 无头启动器 zip（勾选本地 Headless 时必装）",
+            "含 FikaHeadlessManager.exe → 放到无头客户端根目录，用于启动自动托管战局的无头客户端",
             file_filter=FIKA_FILTER,
             required=False,
             extra_button=("下载", self._dl_button("manager_standalone", "manager")),
+        )
+        self.headless_dir_standalone = FieldCard(
+            "已有独立无头客户端目录（可选）",
+            "选择另一个已经解压好的 SPT 客户端根目录（含 EscapeFromTarkov.exe，推荐只装 Fika）；留空会自动创建 <游戏目录>-Headless 副本，"
+            "并安装 Fika.Core + Fika.Headless + FikaHeadlessManager.exe。不能与主游戏目录相同或互相包含。",
+            kind="dir",
+            required=False,
+            placeholder="留空：自动创建 ...-Headless",
         )
         self.pair_standalone = QLabel("选择 Plugin 与 Server 后自动校验版本对应")
         self.pair_standalone.setObjectName("hint")
@@ -946,6 +1032,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.server_standalone)
         lay.addWidget(self.headless_standalone)
         lay.addWidget(self.manager_standalone)
+        lay.addWidget(self.headless_dir_standalone)
         lay.addWidget(self.pair_standalone)
         lay.addStretch(1)
         self.pages.addWidget(p)
@@ -979,6 +1066,10 @@ class MainWindow(QMainWindow):
 
         # ---- 子页 1：Fika 服务端 + Headless ----
         p_host, lay = self._make_subpage()
+        self.source_host = self._options_card([
+            ("existing_host", "使用已经解压好的 SPT 游戏目录（含客户端与服务端；直接部署 Fika / Headless，不再解压）", False),
+        ])
+        lay.addWidget(self.source_host)
         self._section(lay, "归档文件与目录")
         self.c_host = FieldCard("游戏客户端压缩包", file_filter=ARCHIVE_FILTER, extra_button=("获取", self._game_fetch_button("c_host", "client")))
         self.s_host = FieldCard("SPT 服务端压缩包", file_filter=ARCHIVE_FILTER, extra_button=("获取", self._game_fetch_button("s_host", "server")))
@@ -1024,21 +1115,21 @@ class MainWindow(QMainWindow):
         )
         self.server_host = FieldCard(
             "② Fika Server · 服务端 Mod zip（联机必需）",
-            "Fika-Server 的 zip（含 user\\mods\\fika-server 或 SPT\\user\\mods\\fika-server）→ 合并到服务端",
+            "官方 Fika-Server zip（3.x 为 SPT_Runtime\\user\\mods\\fika-server\\FikaServer.dll 等 DLL + assets，旧版可为 package.json）→ 合并到服务端",
             file_filter=FIKA_FILTER,
             required=False,
             extra_button=("下载", self._dl_button("server_host", "server")),
         )
         self.headless_host = FieldCard(
             "③ Fika Headless · 无头插件 zip（部署 Headless 时必装）",
-            "Fika-Headless 的 zip（含 Fika.Headless.dll，可附 FikaHeadlessManager.exe）→ 只装到无头副本",
+            "官方 Fika.Headless 是客户端 BepInEx 插件（README: Requires Fika-Plugin），含 Fika.Headless.dll → 默认直接安装到服务端主机的 SPT+Fika 游戏目录作为无头客户端（官方 Remote Headless 方式，不创建副本）",
             file_filter=FIKA_FILTER,
             required=False,
             extra_button=("下载", self._dl_button("headless_host", "headless")),
         )
         self.manager_host = FieldCard(
             "④ Fika Headless Manager · 无头启动器 zip（使用无头端时必需）",
-            "含 FikaHeadlessManager.exe → 放到无头副本根目录；与 Headless 插件是两个独立官方包",
+            "含 FikaHeadlessManager.exe → 放到无头客户端根目录（默认就是上面所选的 SPT 游戏目录）；与 Fika-Headless 插件是两个独立官方包",
             file_filter=FIKA_FILTER,
             required=False,
             extra_button=("下载", self._dl_button("manager_host", "manager")),
@@ -1060,12 +1151,20 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.manager_host)
         lay.addWidget(self.pair_host)
         self.opt_host = self._options_card([
-            ("headless_host", "自动完成 Headless 配置", True),
-            ("headless_copy_host", "创建无头副本（NTFS 硬链接，几乎不占空间）", True),
-            ("bootstrap_server_host", "自动首启服务端生成 Headless 配置再关闭", True),
-            ("firewall_host", "自动放行防火墙 TCP 6969", True),
+            ("headless_host", "部署 Headless 无头端（直接装入服务端主机的 SPT 游戏目录，不创建副本）", True),
+            ("bootstrap_server_host", "本机目录自动首启服务端生成配置（网络共享时暂停并提示手动生成）", True),
+            ("firewall_host", "本机自动放行防火墙 TCP 6969（网络共享时提示手动设置）", True),
         ])
         lay.addWidget(self.opt_host)
+        self.headless_dir_host = FieldCard(
+            "无头端改用独立客户端目录（可选，通常留空）",
+            "留空：直接使用上面所选的 SPT 游戏目录作为无头客户端（官方 Remote Headless 方式，不创建副本）。"
+            "仅当你想让无头端使用另一个已经解压好的 SPT+Fika 客户端根目录时才填写；该目录必须含 EscapeFromTarkov.exe，不能与主目录互相包含。",
+            kind="dir",
+            required=False,
+            placeholder="留空：直接使用服务端主机的 SPT 游戏目录",
+        )
+        lay.addWidget(self.headless_dir_host)
         alias_row = QHBoxLayout()
         alias_label = QLabel("无头主机显示名")
         alias_label.setObjectName("fieldLabel")
@@ -1081,11 +1180,19 @@ class MainWindow(QMainWindow):
         lay.addLayout(alias_row)
         lay.addWidget(self._info_card(
             "服务端启动顺序（推荐远程 Headless）",
+            "官方 Remote Headless 方式（PC A 专用服务端主机）：Fika.Headless 是客户端 BepInEx 插件（依赖 Fika-Plugin），直接装进服务端主机的 SPT+Fika 游戏目录，"
+            "这个目录本身就是无头客户端，不会再创建 ...-Headless 副本。需要同时具备 Fika.Core.dll、已启用的 Fika.Headless.dll 和 FikaHeadlessManager.exe。\n"
+            "服务端主机不要再启动这个目录里的 SPT.Launcher 当日常游戏客户端；日常游玩请在另一台 PC（PC B）用独立客户端进入。"
+            "只有单机同一台电脑既玩游戏又跑本地 Headless 时，才需要独立无头客户端目录（在单机页才会自动创建 ...-Headless 副本）。\n"
             "已自动完成：http.json / server.json / fika.jsonc（forceIp、amount、generate、别名）/ "
-            "Start_headless_*.ps1 / HeadlessConfig.json / 无头副本启用 Fika.Headless.dll / 防火墙 6969。\n"
-            "已开启「自动首启服务端」时，部署阶段会自动运行一次 SPT.Server.exe 生成 HeadlessConfig.json 与 "
-            "Start_headless_*.ps1、写入局域网 IP 并关闭服务端。\n"
-            "之后只需：① 启动 SPT.Server.exe → ② 运行无头副本的 Start_Headless.bat"
+            "无头客户端启用 Fika.Headless.dll / Start_Headless.bat。\n"
+            "若部署目录在本机且已开启「自动首启服务端」：部署阶段会自动运行一次 SPT.Server.exe 生成 HeadlessConfig.json 与 "
+            "Start_headless_*.ps1、写入局域网 IP 并关闭服务端，同时放行本机防火墙 TCP 6969。\n"
+            "若部署目录是网络共享/另一台电脑（如 \\\\192.168.0.106\\...）：本工具不会远程启动对方电脑上的任何程序；"
+            "部署会暂停并提示你到服务端电脑手动运行一次 SPT.Server.exe。点击「已生成，继续检测」后程序会检查 "
+            "HeadlessConfig.json 与 Start_headless_*.ps1；未生成会继续暂停并再次提示，检测到后才写入 IP/别名并生成报告。\n"
+            "网络共享/另一台电脑模式下，防火墙、Start_Headless.bat 以及服务端启动也请在服务端电脑手动操作。\n"
+            "之后只需：① 在服务端电脑启动 SPT.Server.exe → ② 在服务端电脑运行 Start_Headless.bat"
             " → ③ 游戏机 SPT.Launcher → ④ Host Raid 勾选 Use Headless Host。",
             WIKI_REMOTE_HEADLESS_URL,
             "Fika 官方远程无头教程",
@@ -1095,6 +1202,10 @@ class MainWindow(QMainWindow):
 
         # ---- 子页 2：Fika 客户端 ----
         p_client, lay = self._make_subpage()
+        self.source_client = self._options_card([
+            ("existing_client", "使用已经解压好的游戏客户端目录（直接部署 Fika 客户端插件，不再解压）", False),
+        ])
+        lay.addWidget(self.source_client)
         self._section(lay, "归档文件与目录")
         self.c_client = FieldCard("游戏客户端压缩包", file_filter=ARCHIVE_FILTER, extra_button=("获取", self._game_fetch_button("c_client", "client")))
         self.s_client = FieldCard(
@@ -1297,6 +1408,11 @@ class MainWindow(QMainWindow):
         lay.addWidget(links_card)
         lay.addStretch(1)
         self.pages.addWidget(p)
+        self.existing_checkboxes = {
+            "standalone": self.source_standalone.findChild(QCheckBox, "existing_standalone"),
+            "host": self.source_host.findChild(QCheckBox, "existing_host"),
+            "client": self.source_client.findChild(QCheckBox, "existing_client"),
+        }
 
     # ---------------- Mod 清单页 ----------------
 
@@ -1875,6 +1991,17 @@ class MainWindow(QMainWindow):
         ):
             if cb:
                 cb.toggled.connect(self._update_sidebar_versions)
+        for key, checkbox in self.existing_checkboxes.items():
+            if checkbox:
+                checkbox.toggled.connect(lambda checked, k=key: self._on_existing_mode_toggled(k, checked))
+        local_headless_cb = self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone")
+        headless_host_cb = self.opt_host.findChild(QCheckBox, "headless_host")
+        if local_headless_cb:
+            local_headless_cb.toggled.connect(self.headless_dir_standalone.setVisible)
+            self.headless_dir_standalone.setVisible(local_headless_cb.isChecked())
+        if headless_host_cb:
+            headless_host_cb.toggled.connect(self.headless_dir_host.setVisible)
+            self.headless_dir_host.setVisible(headless_host_cb.isChecked())
 
     def _on_download_dir_changed(self) -> None:
         value = self.download_dir_card.value()
@@ -1922,11 +2049,16 @@ class MainWindow(QMainWindow):
             widget.setVisible(visible)
         self.log_console.setVisible(visible)
 
+    def _update_start_button_state(self) -> None:
+        index = self.pages.currentIndex()
+        running = self.worker is not None and self.worker.isRunning()
+        self.start_btn.setEnabled(index in (0, 1) and not running)
+
     def _on_nav_changed(self) -> None:
         key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "standalone")
         index = {"standalone": 0, "fika": 1, "mods": 2, "environment": 3}.get(key, 0)
         self.pages.setCurrentIndex(index)
-        self.start_btn.setEnabled(index in (0, 1) and self.worker is None)
+        self._update_start_button_state()
         self.start_btn.setText("单机部署" if index == 0 else "Fika 部署")
         self._refresh_action_controls()
         if key == "environment":
@@ -1980,6 +2112,10 @@ class MainWindow(QMainWindow):
 
     # ---------------- 配置收集 ----------------
 
+    def _using_existing_install(self, key: str) -> bool:
+        checkbox = self.existing_checkboxes.get(key)
+        return bool(checkbox and checkbox.isChecked())
+
     def _collect_config(self, *, reconfigure: bool = False) -> DeployConfig:
         idx = self.pages.currentIndex()
         if idx == 1:
@@ -1998,20 +2134,25 @@ class MainWindow(QMainWindow):
 
         cfg = DeployConfig(mode=mode, port=DEFAULT_PORT)
         if mode == Mode.STANDALONE:
-            cfg.client_archive = self.c_standalone.value()
-            cfg.server_archive = self.s_standalone.value()
+            cfg.existing_install = self._using_existing_install("standalone")
+            if not cfg.existing_install:
+                cfg.client_archive = self.c_standalone.value()
+                cfg.server_archive = self.s_standalone.value()
             cfg.target_dir = self.t_standalone.value()
             cfg.start_server_after = self.opt_standalone.findChild(QCheckBox, "start_server_standalone").isChecked()
             cfg.overwrite = self.opt_standalone.findChild(QCheckBox, "overwrite_standalone").isChecked()
             cfg.fika_local = self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked()
             cfg.local_headless = self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone").isChecked()
+            cfg.headless_dir = self.headless_dir_standalone.value() if cfg.local_headless else None
             cfg.fika_plug = self.fika_standalone.value()
             cfg.fika_server = self.server_standalone.value()
             cfg.fika_headless = self.headless_standalone.value()
             cfg.fika_manager = self.manager_standalone.value()
         elif mode == Mode.FIKA_HOST:
-            cfg.client_archive = self.c_host.value()
-            cfg.server_archive = self.s_host.value()
+            cfg.existing_install = self._using_existing_install("host")
+            if not cfg.existing_install:
+                cfg.client_archive = self.c_host.value()
+                cfg.server_archive = self.s_host.value()
             cfg.target_dir = self.t_host.value()
             cfg.lan_ip = self.ip_host.currentText().strip()
             cfg.port = self.port_host.value()
@@ -2020,13 +2161,15 @@ class MainWindow(QMainWindow):
             cfg.fika_headless = self.headless_host.value()
             cfg.fika_manager = self.manager_host.value()
             cfg.headless = self.opt_host.findChild(QCheckBox, "headless_host").isChecked()
-            cfg.headless_copy = self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked()
+            cfg.headless_dir = self.headless_dir_host.value() if cfg.headless else None
             cfg.bootstrap_server = self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked()
             cfg.headless_alias = self.alias_host.text().strip() or "Headless-1"
             cfg.configure_firewall = self.opt_host.findChild(QCheckBox, "firewall_host").isChecked()
         else:
-            cfg.client_archive = self.c_client.value()
-            cfg.server_archive = self.s_client.value()
+            cfg.existing_install = self._using_existing_install("client")
+            if not cfg.existing_install:
+                cfg.client_archive = self.c_client.value()
+                cfg.server_archive = self.s_client.value()
             cfg.target_dir = self.t_client.value()
             cfg.lan_ip = self.ip_client.text().strip()
             cfg.port = self.port_client.value()
@@ -2036,17 +2179,32 @@ class MainWindow(QMainWindow):
     # ---------------- 部署执行 ----------------
 
     def _start_worker(self, cfg: DeployConfig) -> None:
-        self.worker = DeployWorker(cfg, self)
-        self.worker.log_signal.connect(self.log_console.append)
-        self.worker.progress_signal.connect(self._on_progress)
-        self.worker.step_signal.connect(self.step_list.set_status)
-        self.worker.finished_signal.connect(self._on_finished)
+        worker = DeployWorker(cfg, self)
+        self.worker = worker
+        worker.log_signal.connect(self.log_console.append)
+        worker.progress_signal.connect(self._on_progress)
+        worker.step_signal.connect(self.step_list.set_status)
+        worker.finished_signal.connect(self._on_finished)
+        worker.confirm_signal.connect(self._on_confirm_requested)
+        # QThread.finished 在线程真正退出后触发；只有这时才清空 worker 并恢复开始按钮，
+        # 避免取消/失败后旧线程尚未收尾就允许启动新部署，或销毁仍在运行的 QThread。
+        worker.finished.connect(lambda w=worker: self._on_worker_thread_finished(w))
         self.start_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.step_list.reset()
         self.progress.setValue(0)
         self.log_console.append("—— 开始部署 ——", "info")
-        self.worker.start()
+        worker.start()
+
+    def _on_worker_thread_finished(self, worker: DeployWorker) -> None:
+        worker.deleteLater()
+        if self.worker is worker:
+            self.worker = None
+        self._update_start_button_state()
+        self._refresh_action_controls()
+        if self._close_requested:
+            self._close_requested = False
+            QTimer.singleShot(0, self.close)
 
     def _on_start(self) -> None:
         self._save_settings()
@@ -2056,15 +2214,47 @@ class MainWindow(QMainWindow):
         self._save_settings()
         self._start_worker(self._collect_config(reconfigure=True))
 
+    def _on_confirm_requested(self, title: str, message: str) -> None:
+        """部署暂停时由主线程显示确认框；后台线程通过 confirm_signal 等待这里的结果。"""
+        worker = self.worker
+        if worker is None:
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(title or "部署暂停")
+        box.setText(message)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        continue_btn = box.addButton("已生成，继续检测", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("取消部署", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(continue_btn)
+        box.exec()
+        worker.submit_confirm(box.clickedButton() is continue_btn)
+
     def _current_game_archives(self) -> tuple[Path | None, Path | None]:
         idx = self.pages.currentIndex()
         if idx == 0:
+            if self._using_existing_install("standalone"):
+                return None, None
             return self.c_standalone.value(), self.s_standalone.value()
         if idx == 1 and self.fika_subpages.currentIndex() == 0:
+            if self._using_existing_install("host"):
+                return None, None
             return self.c_host.value(), self.s_host.value()
         if idx == 1:
+            if self._using_existing_install("client"):
+                return None, None
             return self.c_client.value(), self.s_client.value()
         return None, None
+
+    def _current_existing_target(self) -> Path | None:
+        idx = self.pages.currentIndex()
+        if idx == 0 and self._using_existing_install("standalone"):
+            return self.t_standalone.value()
+        if idx == 1 and self.fika_subpages.currentIndex() == 0 and self._using_existing_install("host"):
+            return self.t_host.value()
+        if idx == 1 and self.fika_subpages.currentIndex() == 1 and self._using_existing_install("client"):
+            return self.t_client.value()
+        return None
 
     def _start_download(self, key: str, components: tuple[str, ...], *, force_refresh: bool = False) -> None:
         if self.download_worker and self.download_worker.isRunning() or self.catalog_worker and self.catalog_worker.isRunning():
@@ -2087,15 +2277,23 @@ class MainWindow(QMainWindow):
             return
         client_arch, server_arch = self._current_game_archives()
         eft, build, spt = detect_game_identity(client_arch, server_arch)
+        # 已有目录模式不在界面线程识别/扫描目录：直接让用户在官方分组列表里自己选
         identity = " / ".join(x for x in (f"EFT {eft}" if eft else "", f"build {build}" if build else "", f"SPT {spt}" if spt else "") if x)
         matched = match_groups(groups, build=build, eft=eft, spt=spt)
         candidates = matched or groups
         dialog = DownloadDialog(candidates, components, identity, self.download_dir, self)
         if not matched:
-            self.log_console.append(
-                "未从已选压缩包识别到游戏版本，请在对话框中手动选择与你 SPT/EFT 对应的官方分组；"
-                "不自动下载任何版本", "warn"
-            )
+            if self._current_existing_target():
+                hint = (
+                    "已有目录模式不自动识别游戏版本：请在对话框中手动选择与当前 SPT/EFT 对应的官方分组；"
+                    "不自动下载任何版本"
+                )
+            else:
+                hint = (
+                    "未从已选压缩包识别到游戏版本，请在对话框中手动选择与你 SPT/EFT 对应的官方分组；"
+                    "不自动下载任何版本"
+                )
+            self.log_console.append(hint, "warn")
         if dialog.exec() != QDialog.DialogCode.Accepted:
             self.progress_label.setText("已取消下载")
             return
@@ -2124,7 +2322,7 @@ class MainWindow(QMainWindow):
 
     def _on_download_finished(self, key: str, group, paths: dict, err: str) -> None:
         self.download_worker = None
-        self.start_btn.setEnabled(self.pages.currentIndex() in (0, 1))
+        self._update_start_button_state()
         if err:
             self.progress_label.setText("下载失败")
             self.log_console.append(f"下载官方 Fika 包失败：{err}", "error")
@@ -2159,10 +2357,24 @@ class MainWindow(QMainWindow):
         self.progress_label.setText(f"官方组件已就绪：{group.title}")
         self._update_sidebar_versions()
 
+    def _confirm_cancel(self) -> bool:
+        answer = QMessageBox.question(
+            self,
+            "确认取消部署",
+            "确定要取消当前部署吗？\n\n"
+            "已经解压或写入的文件会保留，不会删除游戏和 Mod。\n"
+            "再次点击「开始部署」会从未完成的步骤继续（同名文件会重新覆盖；单机本地 Headless 自动创建的未完成副本会自动补齐）。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
     def _on_cancel(self) -> None:
         if self.worker and self.worker.isRunning():
+            if not self._confirm_cancel():
+                return
             self.worker.cancel()
-            self.progress_label.setText("正在取消…")
+            self.progress_label.setText("正在取消…已完成的文件会保留")
             self.cancel_btn.setEnabled(False)
 
     def _on_progress(self, pct: float, label: str) -> None:
@@ -2171,16 +2383,14 @@ class MainWindow(QMainWindow):
 
     def _on_finished(self, result: object) -> None:
         assert isinstance(result, DeployResult)
-        self.start_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
-        self.worker = None
-        self._refresh_action_controls()
         if result.cancelled:
-            self.progress_label.setText("已取消")
-            self.log_console.append("部署已取消", "warn")
+            self.progress_label.setText("已取消 · 可点击「开始部署」继续")
+            self.log_console.append("部署已取消；已完成的文件已保留，再次点击「开始部署」可继续", "warn")
             return
         if result.error:
             self.progress_label.setText("部署失败")
+            QMessageBox.warning(self, "部署未完成", str(result.error))
             return
         report = result.report
         assert report is not None
@@ -2200,17 +2410,23 @@ class MainWindow(QMainWindow):
             folder = self.reconf_target.value()
         if not folder and idx != 2:
             pair = None
+            pair_key = ""
             if idx == 0:
                 pair = (self.t_standalone, self.c_standalone)
+                pair_key = "standalone"
             elif idx == 1:
-                pair = (
-                    (self.t_host, self.c_host)
-                    if self.fika_subpages.currentIndex() == 0
-                    else (self.t_client, self.c_client)
-                )
+                if self.fika_subpages.currentIndex() == 0:
+                    pair = (self.t_host, self.c_host)
+                    pair_key = "host"
+                else:
+                    pair = (self.t_client, self.c_client)
+                    pair_key = "client"
             if pair:
                 base, client = pair
-                folder = resolve_target_dir(base.value(), client.value()) if base.value() else None
+                if pair_key and self._using_existing_install(pair_key) and base.value():
+                    folder = base.value()
+                else:
+                    folder = resolve_target_dir(base.value(), client.value()) if base.value() else None
         if folder and folder.is_dir():
             os.startfile(str(folder))  # type: ignore[attr-defined]
         else:
@@ -2228,6 +2444,7 @@ class MainWindow(QMainWindow):
             "server_standalone": self.server_standalone.text(),
             "headless_standalone": self.headless_standalone.text(),
             "manager_standalone": self.manager_standalone.text(),
+            "headless_dir_standalone": self.headless_dir_standalone.text(),
             "c_host": self.c_host.text(),
             "s_host": self.s_host.text(),
             "t_host": self.t_host.text(),
@@ -2237,6 +2454,7 @@ class MainWindow(QMainWindow):
             "server_host": self.server_host.text(),
             "headless_host": self.headless_host.text(),
             "manager_host": self.manager_host.text(),
+            "headless_dir_host": self.headless_dir_host.text(),
             "alias_host": self.alias_host.text(),
             "c_client": self.c_client.text(),
             "s_client": self.s_client.text(),
@@ -2249,12 +2467,14 @@ class MainWindow(QMainWindow):
             "mod_dir": self.mod_dir.text(),
             "download_dir": str(self.download_dir),
             "opt_headless_host": self.opt_host.findChild(QCheckBox, "headless_host").isChecked(),
-            "headless_copy_host": self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked(),
             "bootstrap_server_host": self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked(),
             "firewall_host": self.opt_host.findChild(QCheckBox, "firewall_host").isChecked(),
             "start_server_standalone": self.opt_standalone.findChild(QCheckBox, "start_server_standalone").isChecked(),
             "fika_local_standalone": self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked(),
             "local_headless_standalone": self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone").isChecked(),
+            "existing_standalone": self._using_existing_install("standalone"),
+            "existing_host": self._using_existing_install("host"),
+            "existing_client": self._using_existing_install("client"),
             "fika_role": 0 if self.role_host_btn.isChecked() else 1,
             "reconf_role": 0 if self.reconf_host_btn.isChecked() else 1,
         }
@@ -2267,10 +2487,10 @@ class MainWindow(QMainWindow):
             "c_standalone", "s_standalone", "t_standalone",
             "fika_standalone",
             "server_standalone", "headless_standalone",
-            "manager_standalone",
+            "manager_standalone", "headless_dir_standalone",
             "c_host", "s_host", "t_host", "fika_host",
             "server_host", "headless_host",
-            "manager_host",
+            "manager_host", "headless_dir_host",
             "c_client", "s_client", "t_client", "fika_client",
             "reconf_target", "mod_dir",
         ):
@@ -2287,12 +2507,14 @@ class MainWindow(QMainWindow):
                 getattr(self, key).setValue(int(value))
         for key, checkbox in (
             ("opt_headless_host", self.opt_host.findChild(QCheckBox, "headless_host")),
-            ("headless_copy_host", self.opt_host.findChild(QCheckBox, "headless_copy_host")),
             ("bootstrap_server_host", self.opt_host.findChild(QCheckBox, "bootstrap_server_host")),
             ("firewall_host", self.opt_host.findChild(QCheckBox, "firewall_host")),
             ("start_server_standalone", self.opt_standalone.findChild(QCheckBox, "start_server_standalone")),
             ("fika_local_standalone", self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone")),
             ("local_headless_standalone", self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone")),
+            ("existing_standalone", self.existing_checkboxes["standalone"]),
+            ("existing_host", self.existing_checkboxes["host"]),
+            ("existing_client", self.existing_checkboxes["client"]),
         ):
             value = s.value(key)
             if value is not None and checkbox:
@@ -2315,12 +2537,17 @@ class MainWindow(QMainWindow):
         self._update_resolved_labels()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        if self.worker and self.worker.isRunning():
+            # 绝不在界面线程里 wait() 阻塞：请求取消后先忽略这次关闭，等后台线程真正退出再自动关窗。
+            self._close_requested = True
+            self.worker.cancel()
+            self.cancel_btn.setEnabled(False)
+            self.progress_label.setText("正在取消部署，完成后自动关闭窗口…")
+            event.ignore()
+            return
         self._save_settings()
         if not self._manifest_load_failed and (
             self.mod_manifest_table.rowCount() > 0 or self.mod_manifest_path.is_file()
         ):
             self._save_mod_manifest(silent=True)
-        if self.worker and self.worker.isRunning():
-            self.worker.cancel()
-            self.worker.wait(3000)
         super().closeEvent(event)

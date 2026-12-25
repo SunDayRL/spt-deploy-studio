@@ -29,7 +29,11 @@ def build_report_text(report: DeployReport) -> str:
         f"  无头管理器：{report.headless_manager or '未找到'}",
     ]
     if report.headless_dir:
-        lines.append(f"  无头副本目录：{report.headless_dir}")
+        state = "已就绪（Fika.Core + Fika.Headless + FikaHeadlessManager）" if report.headless_ready else "未就绪（未计为 Headless）"
+        if report.mode == Mode.FIKA_HOST and report.headless_dir.resolve() == report.target_dir.resolve():
+            lines.append(f"  无头客户端（= 服务端主机 SPT 游戏目录，未创建副本）：{report.headless_dir} · {state}")
+        else:
+            lines.append(f"  独立无头客户端目录：{report.headless_dir} · {state}")
     lines.append("")
 
     if report.patched_files:
@@ -52,22 +56,49 @@ def build_report_text(report: DeployReport) -> str:
             "  - 不要用鼠标点击服务端控制台窗口（会卡住），按回车或重开服务端",
             "  - 不要开启加速器全局模式，也不要用离线版客户端登录线上服",
         ]
+        if report.headless_ready and report.headless_dir:
+            lines += [
+                "",
+                "【本地 Headless 启动顺序】",
+                "  1. 运行 SPT.Server.exe，等待 Server has started, happy playing",
+                f"  2. 运行无头客户端目录的启动脚本：{report.headless_dir / 'Start_Headless.bat'}（等待无头客户端加载完成，不要关闭控制台）",
+                "  3. 再运行 SPT.Launcher.exe 进入游戏，在 Host Raid 中勾选 Use Headless Host",
+                "  说明：无头客户端是独立的 SPT+Fika 客户端，不是服务端 Mod；它依赖 Fika-Plugin，已同时安装 Fika.Core、Fika.Headless 与 FikaHeadlessManager。",
+            ]
     elif report.mode == Mode.FIKA_HOST:
-        lines += [
-            "【服务器 / 无头主机启动顺序（推荐）】",
-            "  1. 本机运行 SPT.Server.exe，等待 Server has started, happy playing",
-            "  2. 以管理员身份运行 Fika-Installer.exe：Install Fika → Advanced options → Install Fika Headless → Create a new headless profile",
-            "  3. 运行 Fika Headless Manager（启动无头客户端，等待加载完成，不要关闭两个控制台窗口）",
-            "  4. 让游戏机启动 SPT.Launcher.exe，确认服务端地址为本机局域网 IP",
-            "  5. 游戏内 Host Raid → 勾选 Use Headless Host → Start → 等待队友加入 → Start Raid",
-            "",
-            "【无头端 Mod 原则】",
-            "  - 无头端仅装 AI / 刷怪 / 明确声明支持 Headless 的 Mod",
-            "  - 不要装内存清理、画面优化等客户端性能类 Mod",
-            "  - 主机与所有客户端的 SPT、Fika 版本和 Fika.Core.dll 必须完全一致",
-            "  - 建议路由器为本机分配静态局域网 IP，避免重启后变更",
-            "  - 防火墙需放行 TCP 6969（入站/出站）",
-        ]
+        if report.headless_ready and report.headless_dir:
+            headless_is_root = report.headless_dir.resolve() == report.target_dir.resolve()
+            lines += [
+                "【服务器 / 无头客户端启动顺序】",
+                "  1. 在服务端电脑运行 SPT.Server.exe，等待 Server has started, happy playing",
+                f"  2. 在服务端电脑运行启动脚本：{report.headless_dir / 'Start_Headless.bat'}（会启动 FikaHeadlessManager.exe 与无头客户端；等待加载完成，不要关闭控制台窗口）",
+                "  3. 让游戏机启动 SPT.Launcher.exe，确认后端地址为服务端局域网 IP",
+                "  4. 游戏内 Host Raid → 勾选 Use Headless Host → Start → 等待队友加入 → Start Raid",
+                "",
+                "【无头端说明】",
+                (
+                    "  - 官方 Remote Headless 方式：Fika Headless 已直接安装在服务端主机的 SPT+Fika 游戏目录中，该目录本身就是无头客户端，没有创建 -Headless 副本"
+                    if headless_is_root
+                    else "  - 无头端使用指定的独立无头客户端目录，已安装并启用 Fika.Headless.dll"
+                ),
+                "  - Fika Headless 是依赖 Fika-Plugin 的客户端 BepInEx 插件（不是 SPT 后端 user/mods 里的服务端 Mod）；该目录同时有 Fika.Core.dll 与 FikaHeadlessManager.exe",
+                (
+                    "  - 这台服务端主机不要再运行该目录的 SPT.Launcher 作为日常游戏客户端；日常游玩请在 PC B 用「客户端部署」的独立客户端进入"
+                    if headless_is_root
+                    else "  - 不要把 Fika.Headless.dll 放进日常游戏客户端；日常游戏机请使用独立的客户端部署"
+                ),
+                "  - 无头端仅装 AI / 刷怪 / 明确声明支持 Headless 的 Mod；不要装内存清理、画面优化等普通客户端性能 Mod",
+                "  - 主机与所有游戏机的 SPT、Fika 版本和 Fika.Core.dll 必须完全一致",
+                "  - 建议路由器为本机分配静态局域网 IP，避免重启后变更；防火墙需放行 TCP 6969（入站/出站）",
+            ]
+        else:
+            lines += [
+                "【Fika 服务端启动顺序】",
+                "  1. 在服务端电脑运行 SPT.Server.exe，等待 Server has started, happy playing",
+                "  2. 游戏机启动 SPT.Launcher.exe，确认后端地址为服务端局域网 IP",
+                "  3. 游戏内进入 Fika 联机界面，创建/加入战局",
+                "  - 主机与所有客户端的 SPT、Fika 版本和 Fika.Core.dll 必须完全一致",
+            ]
     else:
         lines += [
             "【局域网客户端启动顺序】",

@@ -144,17 +144,16 @@ def test_three_package_deployer(tmp_path: Path) -> None:
     assert report is not None
     root = report.target_dir
     hd_dir = report.headless_dir
-    assert hd_dir == root.parent / (root.name + "-Headless")
+    # Remote Headless：FIKA_HOST 直接把 Headless 装进所选 SPT 目录，不创建 -Headless 副本
+    assert hd_dir == root
+    assert report.headless_ready is True
+    assert not (root.parent / (root.name + "-Headless")).exists()
     assert (root / "BepInEx/plugins/fika/Fika.Core.dll").is_file()
     assert (root / "SPT/user/mods/fika-server/package.json").is_file()
-    # 三分包模型：headless DLL 从不进入主客户端
+    assert (root / "BepInEx/plugins/fika/Fika.Headless.dll").is_file()
     assert not (root / "BepInEx/plugins/fika/Fika.Headless.dll.disabled").exists()
-    assert not (root / "BepInEx/plugins/fika/Fika.Headless.dll").exists()
-    assert (hd_dir / "BepInEx/plugins/fika/Fika.Headless.dll").is_file()
-    assert (hd_dir / "BepInEx/plugins/fika/Fika.Core.dll").is_file()
-    assert (hd_dir / "SPT/user/mods/fika-server/package.json").is_file()
-    assert (hd_dir / "FikaHeadlessManager.exe").is_file()
-    assert (hd_dir / "Start_Headless.bat").is_file()
+    assert (root / "FikaHeadlessManager.exe").is_file()
+    assert (root / "Start_Headless.bat").is_file()
     assert not any("版本不一致" in w for w in report.warnings)
 
 
@@ -200,10 +199,11 @@ def test_fresh_install_pregenerates_fika_jsonc(tmp_path: Path) -> None:
             server_archive=server,
             target_dir=tmp_path / "EFT",
             lan_ip="192.168.1.45",
-            fika_plug=plug,
-            fika_server=srv,
-            bootstrap_server=False,
-            configure_firewall=False,
+                fika_plug=plug,
+                fika_server=srv,
+                headless=False,
+                bootstrap_server=False,
+                configure_firewall=False,
         ),
         DeployCallbacks(log=lambda m, l="info": None, progress=lambda p, s: None, step=lambda i, s: None),
     ).run()
@@ -215,4 +215,5 @@ def test_fresh_install_pregenerates_fika_jsonc(tmp_path: Path) -> None:
     assert cfg["headless"]["profiles"]["amount"] == 1
     assert cfg["headless"]["scripts"]["generate"] is True
     assert cfg["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
-    assert any("首次运行提醒" in w for w in result.report.warnings)
+    # 显式关闭 Headless 后，不应再创建无头副本或写入首次运行提醒
+    assert not (root.parent / (root.name + "-Headless")).exists()

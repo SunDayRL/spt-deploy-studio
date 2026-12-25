@@ -19,6 +19,7 @@ from pathlib import Path
 from spt_deploy_studio.constants import HEADLESS_CONFIG_FILE, SERVER_EXE
 from spt_deploy_studio.core.archive import find_in_tree
 from spt_deploy_studio.core.config_patch import _find_files, _find_glob
+from spt_deploy_studio.core.paths import is_network_path
 
 LogFn = Callable[[str, str], None]
 CancelFn = Callable[[], bool] | None
@@ -78,6 +79,14 @@ def bootstrap_server_configs(
     cancel_check: CancelFn = None,
 ) -> BootstrapResult:
     """首启 SPT.Server.exe，等待 Headless 档案与脚本生成后关闭。"""
+    if is_network_path(root):
+        return BootstrapResult(
+            False,
+            message=(
+                "部署目录位于网络共享/另一台电脑，无法远程启动对方的 SPT.Server.exe；"
+                "请在服务端电脑本机手动运行一次 SPT.Server.exe 生成 Headless 配置"
+            ),
+        )
     servers = find_in_tree(root, SERVER_EXE, max_depth=4)
     if not servers:
         return BootstrapResult(False, message=f"未找到 {SERVER_EXE}，无法自动生成 Headless 配置")

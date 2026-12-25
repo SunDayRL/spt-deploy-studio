@@ -2,8 +2,12 @@
 
 依据社区与官方教程（Fika-Plugin / Fika-Server / Fika-Headless 各为独立 zip）：
 - plug    : 含 BepInEx\\plugins\\...\\Fika.Core.dll → 装到游戏根 BepInEx（客户端与无头端共用）
-- server  : 含 user\\mods\\fika-server\\package.json 或 SPT\\user\\mods\\... → 装到服务端 user/mods
-- headless: 含 Fika.Headless.dll（BepInEx）与可选 FikaHeadlessManager.exe → 只装到无头副本
+- server  : 官方 3.x 为 SPT_Runtime\\user\\mods\\fika-server\\FikaServer.dll + FikaShared.dll + assets（没有 package.json）；
+            旧版可为 user\\mods\\fika-server\\package.json → 装到服务端 user/mods
+- headless: 含 Fika.Headless.dll 的 BepInEx 插件，官方说明 “Requires Fika-Plugin”。
+            必须装到独立的“无头客户端目录”（一个完整的 SPT+Fika 客户端副本），
+            不是服务端 Mod，也不能直接启用在日常游戏客户端里。
+- manager : 含 FikaHeadlessManager.exe → 放到无头客户端根目录，用于启动无头客户端
 
 plug 与 server 必须版本对应，否则联机无法建立或进游戏即掉线。
 """
@@ -234,13 +238,18 @@ def install_fika_component(
     on_progress: ProgressFn | None = None,
     cancel_check: CancelFn = None,
 ) -> list[Path]:
-    """定向安装单个 Fika 组件。
+    """定向安装单个 Fika 组件，并在合并前校验包内容。
 
     component:
       plug     → 只合并 BepInEx（客户端插件）
       server   → 只合并 user / SPT（服务端 Mod）
-      headless → 只合并 BepInEx 与根目录 FikaHeadlessManager.exe
-      auto     → 根据包内容自动决定（兼容旧合并包）
+      headless → 只合并 BepInEx（Fika-Headless 客户端插件，目标必须是专用无头客户端目录：
+                  Remote 模式即服务端主机的 SPT 目录；Local 模式为独立客户端副本目录）
+      manager  → 只取包内的 FikaHeadlessManager.exe 到目标根目录
+      auto     → 把包内 BepInEx / user / SPT / SPT_Runtime\\user 全部合并（兼容旧合并包）
+
+    包内容与 component 不符时直接抛 ValueError，避免把普通客户端包当成 Headless，
+    导致无头目录“看起来创建了，实际还是普通游戏”。
     """
     from pathlib import Path
 
@@ -249,6 +258,8 @@ def install_fika_component(
         raise FileNotFoundError(f"找不到 Fika 文件：{pack}")
 
     if pack.suffix.lower() == ".exe":
+        if component == "manager" and "headlessmanager" not in pack.name.lower():
+            raise ValueError(f"{pack.name} 不是 Fika Headless Manager（文件名应含 FikaHeadlessManager）")
         target = root / pack.name
         backup_file(target)
         shutil.copy2(pack, target)
@@ -267,24 +278,86 @@ def install_fika_component(
         )
         base = _staging_base(staging)
         info = inspect_fika_archive(pack)
-        kind = component if component != "auto" else info.kind
+        kind = component
+        rel_names = {
+            p.relative_to(base).as_posix().lower() for p in base.rglob("*") if p.is_file()
+        }
+        file_names = {name.rsplit("/", 1)[-1] for name in rel_names}
+
+        def _has_fika_server() -> bool:
+            return any(
+                name.endswith("user/mods/fika-server/package.json")
+                or name.endswith("user/mods/fika-server/fikaserver.dll")
+                or (name.startswith("user/mods/") and name.endswith("/package.json"))
+                for name in rel_names
+            )
+
+        if kind == "plug" and "fika.core.dll" not in file_names:
+            raise ValueError(
+                f"{pack.name} 不是有效的 Fika Plugin 包：未找到 Fika.Core.dll（请选择 project-fika/Fika-Plugin 的 Release zip）"
+            )
+        if kind == "headless" and "fika.headless.dll" not in file_names:
+            raise ValueError(
+                f"{pack.name} 不是有效的 Fika Headless 包：未找到 Fika.Headless.dll（请选择 project-fika/Fika-Headless 的 Release zip）"
+            )
+        if kind == "server" and not _has_fika_server():
+            raise ValueError(
+                f"{pack.name} 不是有效的 Fika Server 包：未找到 user/mods/fika-server/FikaServer.dll 或 package.json"
+                "（请选择 project-fika/Fika-Server 的 Release zip；官方 3.x 为 SPT_Runtime\\user\\mods\\fika-server 下的编译 Mod）"
+            )
+        if kind == "manager" and not any("headlessmanager" in name and name.endswith(".exe") for name in file_names):
+            raise ValueError(
+                f"{pack.name} 不是有效的 Fika Headless Manager 包：未找到 FikaHeadlessManager.exe"
+            )
 
         if kind == "manager":
+            installed_manager = False
             for exe in base.rglob("*.exe"):
                 if "headlessmanager" in exe.name.lower():
                     target = root / exe.name
                     backup_file(target)
                     shutil.copy2(exe, target)
                     changed.append(target)
+                    installed_manager = True
                     log(f"已安装 Fika 工具：{exe.name} → {root}", "ok")
+            if not installed_manager:
+                raise ValueError(f"{pack.name} 中未找到可用于安装的 FikaHeadlessManager.exe")
             return changed
 
-        if kind in ("plug", "headless", "combined", "unknown"):
+        if kind in ("auto", "combined", "unknown"):
+            # 旧版合并包 / 官方 Fika-Installer 兼容路径：按实际存在的目录全部合并，不再被包内
+            # 某个标志文件误分类而漏装服务端 Mod 或 BepInEx。
             src = base / "BepInEx"
             if src.is_dir():
                 changed.extend(merge_tree(src, root / "BepInEx"))
                 log(f"已安装 {info.label} 的 BepInEx → {root / 'BepInEx'}", "ok")
-        if kind in ("server", "combined", "unknown"):
+            for folder_name in ("SPT", "user"):
+                src = base / folder_name
+                if src.is_dir():
+                    changed.extend(merge_tree(src, root / folder_name))
+                    log(f"已安装 {info.label} 的 {folder_name} → {root / folder_name}", "ok")
+            runtime_user = base / "SPT_Runtime" / "user"
+            if runtime_user.is_dir():
+                changed.extend(merge_tree(runtime_user, root / "SPT_Runtime" / "user"))
+                log(f"已安装 {info.label} 的 SPT_Runtime\\user → {root / 'SPT_Runtime' / 'user'}", "ok")
+            for exe in base.glob("*.exe"):
+                target = root / exe.name
+                backup_file(target)
+                shutil.copy2(exe, target)
+                changed.append(target)
+                log(f"已复制 Fika 工具：{exe.name} → {root}", "ok")
+            if not changed:
+                raise ValueError(
+                    f"{pack.name} 无法识别为 Fika 组件包：未找到 BepInEx、user、SPT 或 SPT_Runtime\\user"
+                )
+            return changed
+
+        if kind in ("plug", "headless"):
+            src = base / "BepInEx"
+            if src.is_dir():
+                changed.extend(merge_tree(src, root / "BepInEx"))
+                log(f"已安装 {info.label} 的 BepInEx → {root / 'BepInEx'}", "ok")
+        if kind == "server":
             for folder_name in ("user", "SPT"):
                 src = base / folder_name
                 if src.is_dir():
@@ -301,5 +374,9 @@ def install_fika_component(
             shutil.copy2(exe, target)
             changed.append(target)
             log(f"已复制 Fika 工具：{exe.name} → {root}", "ok")
+        if not changed:
+            raise ValueError(
+                f"{pack.name} 不是有效的 Fika {kind} 包：未找到可安装的文件（BepInEx 或 user/SPT 目录）"
+            )
 
     return changed
