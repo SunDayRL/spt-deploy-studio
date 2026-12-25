@@ -106,17 +106,17 @@ from spt_deploy_studio.ui.widgets import FieldCard, LogConsole, Sidebar, StepLis
 # 悬停提示：UI 文案/布局不变，仅解释“服务端/客户端”在这套 Fika 部署里的实际含义
 TOOLTIP_FIKA_HOST = (
     "服务端（PC A）= 专门负责开房间、托管战局的电脑。\n"
-    "它会一直开机运行 SPT.Server.exe（后端）和 Fika Headless（无头客户端，"
-    "替真人进战局承担 AI / 刷怪计算），自己不用来玩游戏。\n"
-    "官方推荐用一台独立的电脑来跑，避免拖慢你玩游戏的帧数；"
-    "通过 \\\\192.168.x.x\\... 网络共享部署时，填的就是那台共享主机所在的电脑。\n"
-    "这台电脑不要再打开 SPT.Launcher.exe 当日常游戏客户端。"
+    "部署好后，每天只需要在这台电脑上双击 Start_Fika_Server.bat，"
+    "它会自动启动服务端和无头客户端，之后就不用管了，保持开机即可。\n"
+    "这台电脑本身不用来玩游戏，也不要打开 SPT.Launcher.exe；"
+    "推荐单独用一台电脑跑，不拖累你玩游戏的帧数。\n"
+    "通过 \\\\192.168.x.x\\... 网络共享部署时，填的就是那台共享主机所在的电脑。"
 )
 TOOLTIP_FIKA_CLIENT = (
     "客户端（PC B）= 你自己或朋友真正用来玩游戏的电脑。\n"
-    "只需要装游戏本体 + Fika 插件，并把启动器后端地址指向服务端电脑的局域网 IP；"
-    "不需要装 SPT.Server.exe，也不需要 Headless。\n"
-    "进游戏后点 Host Raid → 勾选 Use Headless Host，就会由服务端那台电脑的无头端托管战局，"
+    "部署好后，每天只需要启动 SPT.Launcher.exe 进游戏，"
+    "不用管 SPT.Server.exe，也不用管 Headless。\n"
+    "进游戏后点 Host Raid → 勾选 Use Headless Host，就会由服务端那台电脑托管战局，"
     "你的电脑只负责画面渲染，帧数更高。每一台玩游戏的电脑都选这项。"
 )
 TOOLTIP_RECONF_HOST = (

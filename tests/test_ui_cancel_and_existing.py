@@ -315,9 +315,9 @@ def test_fika_role_buttons_have_beginner_tooltips_without_changing_labels(
         assert window.role_client_btn.text() == "客户端部署 · PC B"
         host_tip = window.role_host_btn.toolTip()
         client_tip = window.role_client_btn.toolTip()
-        assert "托管战局" in host_tip and "不用来玩游戏" in host_tip
-        assert "用来玩游戏" in client_tip and "不需要" in client_tip
-        assert "SPT.Launcher.exe" in host_tip
+        assert "Start_Fika_Server.bat" in host_tip and "之后就不用管了" in host_tip
+        assert "不用来玩游戏" in host_tip
+        assert "SPT.Launcher.exe" in client_tip and "不用管 SPT.Server.exe" in client_tip
         assert "Use Headless Host" in client_tip
         assert window.reconf_host_btn.toolTip()
         assert window.reconf_client_btn.toolTip()
