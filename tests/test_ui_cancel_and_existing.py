@@ -304,3 +304,22 @@ def test_finished_log_keeps_completion_last_and_deduplicates_warnings(
         assert "部署完成！说明文件：" in lines[-1]
     finally:
         window.close()
+
+
+def test_fika_role_buttons_have_beginner_tooltips_without_changing_labels(
+    qapp, tmp_path: Path, monkeypatch
+) -> None:
+    window = _make_window(qapp, tmp_path, monkeypatch)
+    try:
+        assert window.role_host_btn.text() == "服务端部署 · PC A（含 Headless）"
+        assert window.role_client_btn.text() == "客户端部署 · PC B"
+        host_tip = window.role_host_btn.toolTip()
+        client_tip = window.role_client_btn.toolTip()
+        assert "托管战局" in host_tip and "不用来玩游戏" in host_tip
+        assert "用来玩游戏" in client_tip and "不需要" in client_tip
+        assert "SPT.Launcher.exe" in host_tip
+        assert "Use Headless Host" in client_tip
+        assert window.reconf_host_btn.toolTip()
+        assert window.reconf_client_btn.toolTip()
+    finally:
+        window.close()

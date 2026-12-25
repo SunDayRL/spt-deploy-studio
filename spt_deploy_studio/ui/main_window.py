@@ -103,6 +103,32 @@ from spt_deploy_studio.core.version_detect import (
 from spt_deploy_studio.models import DeployConfig, Mode
 from spt_deploy_studio.ui.widgets import FieldCard, LogConsole, Sidebar, StepList, TitleBar
 
+# 悬停提示：UI 文案/布局不变，仅解释“服务端/客户端”在这套 Fika 部署里的实际含义
+TOOLTIP_FIKA_HOST = (
+    "服务端（PC A）= 专门负责开房间、托管战局的电脑。\n"
+    "它会一直开机运行 SPT.Server.exe（后端）和 Fika Headless（无头客户端，"
+    "替真人进战局承担 AI / 刷怪计算），自己不用来玩游戏。\n"
+    "官方推荐用一台独立的电脑来跑，避免拖慢你玩游戏的帧数；"
+    "通过 \\\\192.168.x.x\\... 网络共享部署时，填的就是那台共享主机所在的电脑。\n"
+    "这台电脑不要再打开 SPT.Launcher.exe 当日常游戏客户端。"
+)
+TOOLTIP_FIKA_CLIENT = (
+    "客户端（PC B）= 你自己或朋友真正用来玩游戏的电脑。\n"
+    "只需要装游戏本体 + Fika 插件，并把启动器后端地址指向服务端电脑的局域网 IP；"
+    "不需要装 SPT.Server.exe，也不需要 Headless。\n"
+    "进游戏后点 Host Raid → 勾选 Use Headless Host，就会由服务端那台电脑的无头端托管战局，"
+    "你的电脑只负责画面渲染，帧数更高。每一台玩游戏的电脑都选这项。"
+)
+TOOLTIP_RECONF_HOST = (
+    "选择你正在配置的是「服务端电脑（PC A）」：\n"
+    "这里的 IP 填服务端电脑自己的局域网 IP，也就是其他玩家启动器里要填的地址。\n"
+    "如果是通过网络共享（如 \\\\192.168.0.106\\...）配置远端电脑，工具会自动取共享主机的 IP。"
+)
+TOOLTIP_RECONF_CLIENT = (
+    "选择你正在配置的是「用来玩游戏的电脑（PC B）」：\n"
+    "这里的 IP 要填服务端电脑（PC A）的局域网 IP，不是这台游戏电脑自己的 IP。"
+)
+
 
 class DeployWorker(QThread):
     log_signal = pyqtSignal(str, str)
@@ -1051,6 +1077,8 @@ class MainWindow(QMainWindow):
         self.fika_role_group.setExclusive(True)
         self.role_host_btn = QPushButton("服务端部署 · PC A（含 Headless）")
         self.role_client_btn = QPushButton("客户端部署 · PC B")
+        self.role_host_btn.setToolTip(TOOLTIP_FIKA_HOST)
+        self.role_client_btn.setToolTip(TOOLTIP_FIKA_CLIENT)
         for btn in (self.role_host_btn, self.role_client_btn):
             btn.setObjectName("segBtn")
             btn.setCheckable(True)
@@ -1086,6 +1114,7 @@ class MainWindow(QMainWindow):
         ip_row.setSpacing(12)
         ip_label = QLabel("本机局域网 IP")
         ip_label.setObjectName("fieldLabel")
+        ip_label.setToolTip(TOOLTIP_RECONF_HOST)
         self.ip_host = QComboBox()
         self.ip_host.setEditable(True)
         self.ip_host.setMinimumWidth(180)
@@ -1233,6 +1262,7 @@ class MainWindow(QMainWindow):
         r_row.setSpacing(12)
         r_ip_label = QLabel("服务器局域网 IP")
         r_ip_label.setObjectName("fieldLabel")
+        r_ip_label.setToolTip(TOOLTIP_RECONF_CLIENT)
         self.ip_client = QLineEdit()
         self.ip_client.setPlaceholderText("例如 192.168.1.45")
         self.ip_client.setMinimumWidth(180)
@@ -1362,6 +1392,8 @@ class MainWindow(QMainWindow):
         self.reconf_role_group.setExclusive(True)
         self.reconf_host_btn = QPushButton("我是服务端 PC A（填本机 IP）")
         self.reconf_client_btn = QPushButton("我是客户端 PC B（填 PC A 的 IP）")
+        self.reconf_host_btn.setToolTip(TOOLTIP_RECONF_HOST)
+        self.reconf_client_btn.setToolTip(TOOLTIP_RECONF_CLIENT)
         for rb in (self.reconf_host_btn, self.reconf_client_btn):
             rb.setObjectName("segBtn")
             rb.setCheckable(True)
