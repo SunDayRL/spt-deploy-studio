@@ -2397,11 +2397,15 @@ class MainWindow(QMainWindow):
             return
         report = result.report
         assert report is not None
+        # 汇总提示只在完成前补显示尚未实时打印过的，避免重复刷出已有日志；
+        # “部署完成！”始终作为最后一行，避免看起来像部署完成后还有后续动作。
+        existing_log = self.log_console.view.toPlainText()
+        for warn in report.warnings:
+            if warn not in existing_log:
+                self.log_console.append(f"提示：{warn}", "warn")
         self.progress.setValue(100)
         self.progress_label.setText(f"部署完成 · 耗时 {report.elapsed_seconds:.1f} 秒")
         self.log_console.append(f"部署完成！说明文件：{report.report_file}", "ok")
-        for warn in report.warnings:
-            self.log_console.append(f"提示：{warn}", "warn")
         self._update_sidebar_versions()
 
     def _on_open_target(self) -> None:

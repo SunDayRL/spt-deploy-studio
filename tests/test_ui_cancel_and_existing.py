@@ -276,3 +276,31 @@ def test_deploy_worker_confirm_signal_roundtrip(qapp) -> None:
         assert results == [True]
     finally:
         worker.submit_confirm(False)
+
+
+def test_finished_log_keeps_completion_last_and_deduplicates_warnings(
+    qapp, tmp_path: Path, monkeypatch
+) -> None:
+    from spt_deploy_studio.core.deployer import DeployResult
+    from spt_deploy_studio.models import DeployReport, Mode
+
+    window = _make_window(qapp, tmp_path, monkeypatch)
+    try:
+        window.pages.setCurrentIndex(0)
+        repeated = "部署目录位于网络共享/另一台电脑，无法代为配置对方电脑的防火墙"
+        only_in_report = "这条提示只在报告里汇总"
+        window.log_console.append(repeated, "warn")
+        report = DeployReport(
+            mode=Mode.FIKA_HOST,
+            target_dir=tmp_path,
+            warnings=[repeated, only_in_report],
+            report_file=tmp_path / "SPT部署说明.txt",
+            elapsed_seconds=1.2,
+        )
+        window._on_finished(DeployResult(report=report))
+        lines = [line.strip() for line in window.log_console.view.toPlainText().splitlines() if line.strip()]
+        assert sum(repeated in line for line in lines) == 1
+        assert any(only_in_report in line for line in lines)
+        assert "部署完成！说明文件：" in lines[-1]
+    finally:
+        window.close()
