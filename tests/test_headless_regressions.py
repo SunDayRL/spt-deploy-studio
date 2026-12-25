@@ -570,6 +570,7 @@ def test_network_host_pauses_for_manual_headless_config_and_rechecks(tmp_path: P
     from spt_deploy_studio.core import deployer as deployer_mod
 
     monkeypatch.setattr(deployer_mod, "is_network_path", lambda _path: True)
+    monkeypatch.setattr(deployer_mod, "unc_host", lambda _path: "192.168.0.106")
     root = _make_existing_root(tmp_path)
     cfg = _host_config(tmp_path, existing_root=root)
     cfg.configure_firewall = True
@@ -597,7 +598,14 @@ def test_network_host_pauses_for_manual_headless_config_and_rechecks(tmp_path: P
             scripts = root / "SPT_Runtime/user/mods/fika-server/assets/scripts/uid777"
             scripts.mkdir(parents=True, exist_ok=True)
             (scripts / "HeadlessConfig.json").write_text(
-                json.dumps({"profileId": "uid777"}), encoding="utf-8"
+                json.dumps(
+                    {
+                        "ProfileId": "uid777",
+                        "BackendUrl": "https://192.168.0.101:6969",
+                        "StartMinimized": False,
+                    }
+                ),
+                encoding="utf-8",
             )
             # 官方新版不生成 Start_headless_*.ps1，仅凭 HeadlessConfig.json 就应放行
             return True
@@ -620,10 +628,19 @@ def test_network_host_pauses_for_manual_headless_config_and_rechecks(tmp_path: P
     assert report.headless_dir == root
     assert report.headless_ready is True
     fika_cfg = root / "SPT_Runtime/user/mods/fika-server/assets/configs/fika.jsonc"
-    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
+    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://192.168.0.106:6969"
+    assert load_jsonc(root / "SPT_Runtime/SPT_Data/Server/configs/http.json")["backendIp"] == "192.168.0.106"
     # HeadlessConfig.json 已复制到游戏根目录，与 FikaHeadlessManager.exe 同目录
     assert (root / "HeadlessConfig.json").is_file()
-    assert load_jsonc(root / "HeadlessConfig.json") == {"profileId": "uid777"}
+    expected_headless_cfg = {
+        "ProfileId": "uid777",
+        "BackendUrl": "https://192.168.0.106:6969",
+        "StartMinimized": False,
+    }
+    assert load_jsonc(root / "HeadlessConfig.json") == expected_headless_cfg
+    assert load_jsonc(root / "SPT_Runtime/user/mods/fika-server/assets/scripts/uid777/HeadlessConfig.json") == expected_headless_cfg
+    assert report.lan_ip == "192.168.0.106"
+    assert 'set "BACKEND=https://192.168.0.106:6969"' in (root / "Start_Fika_Server.bat").read_text(encoding="utf-8")
     assert not list(root.rglob("Start_headless_*.ps1"))
     assert any("网络共享" in msg for _level, msg in logs)
     assert any("已检测到" in msg for _level, msg in logs)

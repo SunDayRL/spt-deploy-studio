@@ -39,3 +39,15 @@ def is_network_path(path: Path | str | None) -> bool:
         except Exception:
             pass
     return False
+
+
+def unc_host(path: Path | str | None) -> str | None:
+    """从 UNC 路径 \\\\192.168.0.106\\share\\... 提取服务端主机地址（IP 或主机名）。"""
+    if path is None:
+        return None
+    text = str(path).replace("/", "\\")
+    if not text.startswith("\\\\"):
+        return None
+    rest = text.lstrip("\\")
+    host = rest.split("\\", 1)[0].strip()
+    return host or None

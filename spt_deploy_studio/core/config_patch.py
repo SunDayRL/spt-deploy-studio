@@ -591,8 +591,9 @@ def configure_headless(
         except (ValueError, OSError) as exc:
             log(f"[警告] 配置 fika.jsonc 失败：{exc}", "warn")
 
-    # 2) HeadlessConfig.json → 游戏根目录与独立无头客户端目录
-    for cfg in _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8):
+    # 2) HeadlessConfig.json → 游戏根目录与独立无头客户端目录，并修正 BackendUrl 为服务端自己的地址
+    expected_backend = f"https://{ip}:{port}"
+    for cfg in _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=10):
         for base in bases:
             dst = base / HEADLESS_CONFIG_FILE
             if cfg.resolve() != dst.resolve():
@@ -600,6 +601,28 @@ def configure_headless(
                 shutil.copy2(cfg, dst)
                 patched.append(dst)
                 log(f"已就位 {HEADLESS_CONFIG_FILE} → {dst}", "ok")
+    seen_headless_cfg: set[Path] = set()
+    for base in bases:
+        for cfg in _find_files(base, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=10):
+            resolved = cfg.resolve()
+            if resolved in seen_headless_cfg:
+                continue
+            seen_headless_cfg.add(resolved)
+            try:
+                data = load_jsonc(cfg)
+                if data.get("BackendUrl") == expected_backend:
+                    continue
+                old_backend = data.get("BackendUrl") or ""
+                backup_file(cfg)
+                data["BackendUrl"] = expected_backend
+                dump_json(cfg, data)
+                patched.append(cfg)
+                log(
+                    f"已修正 {HEADLESS_CONFIG_FILE} 的 BackendUrl：{old_backend or '(空)'} → {expected_backend}",
+                    "ok",
+                )
+            except (ValueError, OSError) as exc:
+                log(f"[警告] 修正 {HEADLESS_CONFIG_FILE} 的 BackendUrl 失败：{exc}", "warn")
 
     # 3) Start_headless_*.ps1 的 BackendUrl
     seen_ps1: set[Path] = set()

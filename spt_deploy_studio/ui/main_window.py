@@ -1190,6 +1190,8 @@ class MainWindow(QMainWindow):
             "若部署目录在本机且已开启「自动首启服务端」：部署阶段会自动运行一次 SPT.Server.exe 生成 HeadlessConfig.json，"
             "工具会把它复制到游戏根目录（与 FikaHeadlessManager.exe 同目录）、写入局域网 IP 并关闭服务端，同时放行本机防火墙 TCP 6969。\n"
             "若部署目录是网络共享/另一台电脑（如 \\\\192.168.0.106\\...）：本工具不会远程启动对方电脑上的任何程序；"
+            "后端 IP 会自动采用共享路径主机（服务端自己的 IP，如 192.168.0.106），不会误用本机的 IP，"
+            "已生成的 HeadlessConfig.json 中错误的 BackendUrl 也会自动修正；"
             "部署会暂停并提示你到服务端电脑手动运行一次 SPT.Server.exe。点击「已生成，继续检测」后程序会检查 "
             "HeadlessConfig.json（通常在 assets\\scripts\\<档案UID> 下），并复制到游戏根目录；"
             "未生成会继续暂停并再次提示，检测到后才写入 IP/别名并生成报告。\n"

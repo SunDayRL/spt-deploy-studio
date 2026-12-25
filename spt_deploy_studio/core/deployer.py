@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import shutil
+import ipaddress
+import socket
 import subprocess
 import time
 from collections.abc import Callable
@@ -50,7 +52,7 @@ from spt_deploy_studio.core.fika_packages import (
     inspect_fika_archive,
     install_fika_component,
 )
-from spt_deploy_studio.core.paths import is_network_path, resolve_target_dir
+from spt_deploy_studio.core.paths import is_network_path, resolve_target_dir, unc_host
 from spt_deploy_studio.core.report import write_report
 from spt_deploy_studio.core.server_bootstrap import bootstrap_server_configs
 from spt_deploy_studio.models import DeployConfig, DeployReport, Mode
@@ -501,7 +503,7 @@ class Deployer:
         assert root
         if cfg.mode == Mode.FIKA_HOST:
             self.report.patched_files = patch_server_for_lan(
-                root, cfg.lan_ip, cfg.port, self._log
+                root, self._server_backend_ip(root), cfg.port, self._log
             )
         elif cfg.mode == Mode.FIKA_CLIENT:
             self.report.patched_files = patch_client_launcher(
@@ -514,6 +516,27 @@ class Deployer:
             )
             self._log("单机版 Fika 配置：后端地址保持 127.0.0.1，无需局域网 IP 与防火墙", "info")
         self._end(idx)
+
+    def _server_backend_ip(self, root: Path) -> str:
+        """服务端自己访问后端（以及对外声明后端）应使用的 IP。
+
+        本机目录部署时，运行工具的就是服务端 PC A，cfg.lan_ip 即服务端 IP；
+        网络共享 / 另一台电脑时，工具可能运行在客户端 B 上，绝不能把运行工具机器的
+        本机 IP 写进服务端与 Headless 配置，应从 UNC 主机推断服务端自己的地址。
+        """
+        if not is_network_path(root):
+            return self.config.lan_ip
+        host = unc_host(root)
+        if host:
+            try:
+                ipaddress.IPv4Address(host)
+                return host
+            except ValueError:
+                try:
+                    return socket.gethostbyname(host)
+                except OSError:
+                    pass
+        return "127.0.0.1"
 
     def _step_firewall(self) -> None:
         idx = 6
@@ -611,7 +634,8 @@ class Deployer:
             self._end(idx, "skipped")
             return
         self._begin(idx)
-        ip = "127.0.0.1" if local_headless else cfg.lan_ip
+        ip = "127.0.0.1" if local_headless else self._server_backend_ip(root)
+        self.report.lan_ip = ip
 
         headless_dir: Path | None = Path(cfg.headless_dir) if cfg.headless_dir else None
         headless_in_root = False

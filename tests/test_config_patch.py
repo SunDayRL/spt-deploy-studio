@@ -15,7 +15,7 @@ from spt_deploy_studio.core.config_patch import (
     strip_jsonc_comments,
 )
 from spt_deploy_studio.core.environment import is_ascii_path, is_valid_ipv4
-from spt_deploy_studio.core.paths import is_network_path, resolve_target_dir
+from spt_deploy_studio.core.paths import is_network_path, resolve_target_dir, unc_host
 
 
 def test_strip_jsonc_comments_keeps_string_content() -> None:
@@ -119,6 +119,13 @@ def test_is_network_path_detects_unc_paths() -> None:
     assert not is_network_path(r"C:\EFT\Client")
     assert not is_network_path("relative/path")
     assert not is_network_path(None)
+
+
+def test_unc_host_extracts_server_address() -> None:
+    assert unc_host(r"\\192.168.0.106\eft_server\Client.1.3.5.1.48982") == "192.168.0.106"
+    assert unc_host("//RL-NAS/eft_server/Client") == "RL-NAS"
+    assert unc_host(r"C:\EFT\Client") is None
+    assert unc_host(None) is None
 
 
 def test_build_headless_start_script_uses_relative_paths_and_full_startup_order(tmp_path: Path) -> None:
