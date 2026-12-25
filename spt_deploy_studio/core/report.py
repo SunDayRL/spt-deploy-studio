@@ -60,9 +60,8 @@ def build_report_text(report: DeployReport) -> str:
             lines += [
                 "",
                 "【本地 Headless 启动顺序】",
-                "  1. 运行 SPT.Server.exe，等待 Server has started, happy playing",
-                f"  2. 运行无头客户端目录的启动脚本：{report.headless_dir / 'Start_Headless.bat'}（等待无头客户端加载完成，不要关闭控制台）",
-                "  3. 再运行 SPT.Launcher.exe 进入游戏，在 Host Raid 中勾选 Use Headless Host",
+                f"  1. 双击启动脚本：{report.headless_dir / 'Start_Headless.bat'}（自动关闭旧进程 → 启动 SPT.Server.exe → 等待 15 秒 → 启动 FikaHeadlessManager.exe；等待无头客户端加载完成，不要关闭控制台）",
+                "  2. 再运行 SPT.Launcher.exe 进入游戏，在 Host Raid 中勾选 Use Headless Host",
                 "  说明：无头客户端是独立的 SPT+Fika 客户端，不是服务端 Mod；它依赖 Fika-Plugin，已同时安装 Fika.Core、Fika.Headless 与 FikaHeadlessManager。",
             ]
     elif report.mode == Mode.FIKA_HOST:
@@ -70,10 +69,9 @@ def build_report_text(report: DeployReport) -> str:
             headless_is_root = report.headless_dir.resolve() == report.target_dir.resolve()
             lines += [
                 "【服务器 / 无头客户端启动顺序】",
-                "  1. 在服务端电脑运行 SPT.Server.exe，等待 Server has started, happy playing",
-                f"  2. 在服务端电脑运行启动脚本：{report.headless_dir / 'Start_Headless.bat'}（会启动 FikaHeadlessManager.exe 与无头客户端；等待加载完成，不要关闭控制台窗口）",
-                "  3. 让游戏机启动 SPT.Launcher.exe，确认后端地址为服务端局域网 IP",
-                "  4. 游戏内 Host Raid → 勾选 Use Headless Host → Start → 等待队友加入 → Start Raid",
+                f"  1. 在服务端电脑双击一键启动脚本：{report.headless_dir / 'Start_Headless.bat'}（自动关闭旧进程 → 启动 SPT.Server.exe → 等待 15 秒 → 启动 FikaHeadlessManager.exe 与无头客户端；等待加载完成，不要关闭控制台窗口）",
+                "  2. 让游戏机启动 SPT.Launcher.exe，确认后端地址为服务端局域网 IP",
+                "  3. 游戏内 Host Raid → 勾选 Use Headless Host → Start → 等待队友加入 → Start Raid",
                 "",
                 "【无头端说明】",
                 (

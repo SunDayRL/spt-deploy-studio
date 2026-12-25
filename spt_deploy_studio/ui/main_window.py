@@ -1194,9 +1194,9 @@ class MainWindow(QMainWindow):
             "HeadlessConfig.json（通常在 assets\\scripts\\<档案UID> 下），并复制到游戏根目录；"
             "未生成会继续暂停并再次提示，检测到后才写入 IP/别名并生成报告。\n"
             "新版官方流程不需要 Start_headless_*.ps1；若旧版目录里存在该脚本，工具仍会兼容更新其 BackendUrl。\n"
-            "网络共享/另一台电脑模式下，防火墙、Start_Headless.bat 以及服务端启动也请在服务端电脑手动操作。\n"
-            "之后只需：① 在服务端电脑启动 SPT.Server.exe → ② 在服务端电脑运行 Start_Headless.bat"
-            " → ③ 游戏机 SPT.Launcher → ④ Host Raid 勾选 Use Headless Host。",
+            "网络共享/另一台电脑模式下，防火墙以及 Start_Headless.bat 的执行也请在服务端电脑手动操作。\n"
+            "之后只需：① 在服务端电脑双击 Start_Headless.bat（脚本会先关旧进程、启动 SPT.Server.exe、等待 15 秒、再启动 FikaHeadlessManager.exe，不要关闭控制台窗口）"
+            " → ② 游戏机 SPT.Launcher → ③ Host Raid 勾选 Use Headless Host。",
             WIKI_REMOTE_HEADLESS_URL,
             "Fika 官方远程无头教程",
         ))

@@ -862,6 +862,7 @@ class Deployer:
             alias=cfg.headless_alias,
             headless_dir=headless_dir,
             headless_in_root=headless_in_root,
+            server_exe=self.report.server_exe,
             log=self._log,
         )
         self.report.patched_files.extend(p for p in headless_patched if p not in self.report.patched_files)

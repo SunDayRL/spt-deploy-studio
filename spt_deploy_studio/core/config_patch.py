@@ -18,6 +18,7 @@ from spt_deploy_studio.constants import (
     FIKA_INSTALLER_EXE,
     FIKA_PLUGIN_DIR,
     HEADLESS_CONFIG_FILE,
+    SERVER_EXE,
 )
 from spt_deploy_studio.core.archive import extract_archive, merge_tree
 
@@ -548,6 +549,7 @@ def configure_headless(
     alias: str = "Headless-1",
     headless_dir: Path | None = None,
     headless_in_root: bool = False,
+    server_exe: Path | None = None,
     log: LogFn,
 ) -> list[Path]:
     """一次性完成 Fika Headless 所需的全部配置修改与文件就位。
@@ -657,23 +659,24 @@ def configure_headless(
             if enabled:
                 log(f"无头客户端目录已启用 {FIKA_HEADLESS_DLL}：{headless_dir}", "ok")
 
-    # 5) 一键启动脚本（无头客户端目录优先）
+    # 5) 一键启动脚本（无头客户端目录优先）：关闭旧进程 → 启动服务端 → 等待 → 启动 Headless Manager
     launcher_base = headless_dir or root
     manager = _find_files(launcher_base, HEADLESS_MANAGER_EXE, exclude_bepinex=False, max_depth=3)
     bat = launcher_base / "Start_Headless.bat"
     if manager:
         _detach_if_linked(bat)
         bat.write_text(
-            "@echo off\r\n"
-            "chcp 65001 >nul\r\n"
-            f'cd /d "{manager[0].parent}"\r\n'
-            f'echo Starting Fika Headless Manager (Backend https://{ip}:{port})...\r\n'
-            f'"{manager[0].name}"\r\n'
-            "pause\r\n",
+            build_headless_start_script(
+                launcher_base,
+                manager[0],
+                server_exe=server_exe,
+                ip=ip,
+                port=port,
+            ),
             encoding="utf-8",
         )
         patched.append(bat)
-        log(f"已生成无头启动脚本：{bat}", "ok")
+        log(f"已生成 Fika + Headless 一键启动脚本：{bat}", "ok")
     else:
         log(
             f"未检测到 {HEADLESS_MANAGER_EXE}：请从 project-fika/Fika-Headless-Manager 下载并放到无头客户端根目录"
@@ -681,3 +684,103 @@ def configure_headless(
             "warn",
         )
     return patched
+
+
+def _server_launch_paths(base: Path, server_exe: Path | None) -> tuple[str, str]:
+    """返回 (SPT.Server.exe 相对路径, 其所在目录相对路径)，反斜杠格式，供 bat 使用。"""
+    candidates: list[Path] = []
+    if server_exe is not None:
+        candidates.append(Path(server_exe))
+    for rel in (f"SPT_Runtime/{SERVER_EXE}", f"SPT/{SERVER_EXE}", SERVER_EXE):
+        candidates.append(base / rel)
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            rel = candidate.relative_to(base)
+        except ValueError:
+            try:
+                rel = candidate.resolve().relative_to(base.resolve())
+            except (ValueError, OSError):
+                continue
+        parent = rel.parent.as_posix()
+        return rel.as_posix().replace("/", "\\"), ("" if parent == "." else parent.replace("/", "\\"))
+    return f"SPT_Runtime\\{SERVER_EXE}", "SPT_Runtime"
+
+
+def build_headless_start_script(
+    base: Path,
+    manager_exe: Path,
+    *,
+    server_exe: Path | None = None,
+    ip: str = "127.0.0.1",
+    port: int = 6969,
+    wait_seconds: int = 15,
+) -> str:
+    """生成一键启动 Fika + Headless 服务的 bat。
+
+    参照用户实际使用的启动脚本并做优化：
+    - 使用 %~dp0 定位脚本所在目录，不写死盘符/路径，任何机器都能直接运行；
+    - 自动关闭旧的 SPT.Server / SPT.Launcher / FikaHeadlessManager / EscapeFromTarkov 进程；
+    - 根据实际部署布局自动定位 SPT.Server.exe（SPT\\ 或 SPT_Runtime\\ 或根目录）；
+    - 用 timeout /t 等待服务端初始化，不再生成临时 y.vbs 文件；
+    - 启动前检查 SPT.Server.exe、HeadlessConfig.json、FikaHeadlessManager.exe 是否就位；
+    - FikaHeadlessManager.exe 与 HeadlessConfig.json 同目录（游戏根目录）启动。
+    """
+    server_rel, server_dir_rel = _server_launch_paths(base, server_exe)
+    manager_rel = manager_exe.name
+    server_dir_expr = f"%GAME_DIR%\\{server_dir_rel}" if server_dir_rel else "%GAME_DIR%"
+    server_path_expr = f"%GAME_DIR%\\{server_rel}"
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "setlocal enabledelayedexpansion",
+        "title SPT + Fika Headless Server",
+        "",
+        'set "GAME_DIR=%~dp0"',
+        'if "%GAME_DIR:~-1%"=="\\" set "GAME_DIR=%GAME_DIR:~0,-1%"',
+        f'set "WAIT_SECONDS={max(1, int(wait_seconds))}"',
+        f'set "SERVER_EXE={server_path_expr}"',
+        f'set "SERVER_DIR={server_dir_expr}"',
+        f'set "MANAGER_EXE=%GAME_DIR%\\{manager_rel}"',
+        f'set "BACKEND=https://{ip}:{port}"',
+        "",
+        'cd /d "%GAME_DIR%"',
+        "",
+        "echo [1/4] Closing previous SPT / Fika / EFT processes...",
+        "taskkill /f /im SPT.Server.exe >nul 2>&1",
+        "taskkill /f /im SPT.Launcher.exe >nul 2>&1",
+        "taskkill /f /im FikaHeadlessManager.exe >nul 2>&1",
+        "taskkill /f /im EscapeFromTarkov.exe >nul 2>&1",
+        "",
+        'if not exist "%SERVER_EXE%" (',
+        "    echo [ERROR] SPT.Server.exe not found: %SERVER_EXE%",
+        "    pause",
+        "    exit /b 1",
+        ")",
+        'if not exist "%GAME_DIR%\\HeadlessConfig.json" (',
+        "    echo [ERROR] HeadlessConfig.json not found in game root.",
+        "    echo Run SPT.Server.exe once, then copy HeadlessConfig.json next to FikaHeadlessManager.exe.",
+        "    pause",
+        "    exit /b 1",
+        ")",
+        'if not exist "%MANAGER_EXE%" (',
+        "    echo [ERROR] FikaHeadlessManager.exe not found: %MANAGER_EXE%",
+        "    pause",
+        "    exit /b 1",
+        ")",
+        "",
+        "echo [2/4] Starting SPT.Server.exe (%BACKEND%)...",
+        'start "SPT.Server" /d "%SERVER_DIR%" "%SERVER_EXE%"',
+        "",
+        "echo [3/4] Waiting %WAIT_SECONDS% seconds for server to initialize...",
+        "timeout /t %WAIT_SECONDS% /nobreak >nul",
+        "",
+        "echo [4/4] Starting FikaHeadlessManager.exe...",
+        'start "FikaHeadlessManager" /d "%GAME_DIR%" "%MANAGER_EXE%"',
+        "",
+        "echo Fika + Headless services started. Do not close the console windows.",
+        "exit /b 0",
+        "",
+    ]
+    return "\r\n".join(lines)

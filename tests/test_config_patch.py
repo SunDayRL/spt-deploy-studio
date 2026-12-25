@@ -7,6 +7,7 @@ from pathlib import Path
 
 from spt_deploy_studio.core.archive import _safe_target
 from spt_deploy_studio.core.config_patch import (
+    build_headless_start_script,
     load_jsonc,
     patch_client_launcher,
     patch_server_for_lan,
@@ -117,3 +118,37 @@ def test_is_network_path_detects_unc_paths() -> None:
     assert not is_network_path(r"C:\EFT\Client")
     assert not is_network_path("relative/path")
     assert not is_network_path(None)
+
+
+def test_build_headless_start_script_uses_relative_paths_and_full_startup_order(tmp_path: Path) -> None:
+    for server_rel, server_dir_rel, expected_dir in (
+        ("SPT/SPT.Server.exe", "SPT", "%GAME_DIR%\\SPT"),
+        ("SPT_Runtime/SPT.Server.exe", "SPT_Runtime", "%GAME_DIR%\\SPT_Runtime"),
+    ):
+        server_exe = tmp_path / server_rel
+        server_exe.parent.mkdir(parents=True, exist_ok=True)
+        server_exe.write_bytes(b"MZ")
+        manager = tmp_path / "FikaHeadlessManager.exe"
+        manager.write_bytes(b"MZ")
+        (tmp_path / "HeadlessConfig.json").write_text("{}", encoding="utf-8")
+
+        script = build_headless_start_script(
+            tmp_path, manager, server_exe=server_exe, ip="192.168.0.101", port=6969
+        )
+        assert '@echo off' in script
+        assert 'set "GAME_DIR=%~dp0"' in script
+        assert "y.vbs" not in script
+        assert "C:\\EFT_SERVER" not in script
+        assert "taskkill /f /im SPT.Server.exe" in script
+        assert "taskkill /f /im FikaHeadlessManager.exe" in script
+        assert "taskkill /f /im EscapeFromTarkov.exe" in script
+        assert f'set "SERVER_DIR={expected_dir}"' in script
+        assert f'set "SERVER_EXE=%GAME_DIR%\\{server_dir_rel}\\SPT.Server.exe"' in script
+        assert 'start "SPT.Server" /d "%SERVER_DIR%" "%SERVER_EXE%"' in script
+        assert "timeout /t %WAIT_SECONDS% /nobreak >nul" in script
+        assert 'if not exist "%GAME_DIR%\\HeadlessConfig.json"' in script
+        assert 'start "FikaHeadlessManager" /d "%GAME_DIR%" "%MANAGER_EXE%"' in script
+        assert 'set "BACKEND=https://192.168.0.101:6969"' in script
+        assert script.index("taskkill") < script.index('start "SPT.Server"') < script.index(
+            "timeout /t"
+        ) < script.index('start "FikaHeadlessManager"')
