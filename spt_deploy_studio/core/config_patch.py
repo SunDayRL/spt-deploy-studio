@@ -151,7 +151,43 @@ def patch_server_for_lan(
             log(f"[警告] 处理 {server_json} 失败：{exc}")
 
     # 3) fika.jsonc —— Fika 服务端与无头端 forceIp
-    for fika_cfg in _find_files(root, "fika.jsonc"):
+    # 该文件由 Fika 服务端首次启动时生成；首次部署时按官方默认模板预生成，
+    # 避免「服务器还没跑过 → 没有 fika.jsonc → Headless 参数写不进去」的死锁。
+    fika_cfgs = _find_files(root, "fika.jsonc")
+    if not fika_cfgs:
+        fika_dir = root / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs"
+        if not fika_dir.is_dir():
+            alt = root / "user" / "mods" / "fika-server" / "assets" / "configs"
+            fika_dir = alt if alt.is_dir() else fika_dir
+        fika_dir.mkdir(parents=True, exist_ok=True)
+        generated = fika_dir / "fika.jsonc"
+        generated.write_text(
+            "{\n"
+            '    "client": { "useBtr": true, "friendlyFire": true },\n'
+            '    "server": {\n'
+            '        "SPT": {\n'
+            '            "http": {\n'
+            '                "ip": "0.0.0.0",\n'
+            f'                "port": {port},\n'
+            f'                "backendIp": "{ip}",\n'
+            f'                "backendPort": {port}\n'
+            "            }\n"
+            "        }\n"
+            "    },\n"
+            '    "headless": {\n'
+            '        "profiles": { "amount": 1, "aliases": {} },\n'
+            '        "scripts": {\n'
+            '            "generate": true,\n'
+            f'            "forceIp": "https://{ip}:{port}"\n'
+            "        }\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        fika_cfgs = [generated]
+        log(f"已按官方默认模板预生成 fika.jsonc：{generated.relative_to(root)}", "ok")
+
+    for fika_cfg in fika_cfgs:
         try:
             data = load_jsonc(fika_cfg)
             backup_file(fika_cfg)

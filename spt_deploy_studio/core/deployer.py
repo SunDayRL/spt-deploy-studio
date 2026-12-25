@@ -12,6 +12,7 @@ from pathlib import Path
 from spt_deploy_studio.constants import (
     CLIENT_EXE,
     FIKA_CORE_DLL,
+    HEADLESS_CONFIG_FILE,
     HEADLESS_MANAGER_EXE,
     LAUNCHER_EXE,
     SERVER_EXE,
@@ -20,6 +21,8 @@ from spt_deploy_studio.constants import (
 )
 from spt_deploy_studio.core.archive import extract_archive, find_in_tree
 from spt_deploy_studio.core.config_patch import (
+    _find_files,
+    _find_glob,
     apply_fika_fix,
     apply_firewall_rule,
     configure_headless,
@@ -433,6 +436,18 @@ class Deployer:
                 "warn",
             )
             self.report.warnings.append("需提供 Fika Headless 包或通过 Fika-Installer 安装 Fika.Headless.dll 后才能启动无头端")
+        if not cfg.reconfigure_only and not (
+            _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8)
+            and _find_glob(root, "Start_headless_*.ps1", max_depth=8)
+        ):
+            msg = (
+                "首次运行提醒：fika.jsonc 已自动配置（含 forceIp / amount / generate）；"
+                "但 HeadlessConfig.json 与 Start_headless_*.ps1 由 Fika 服务端首次启动 SPT.Server.exe 时生成，"
+                "当前尚不存在。请先运行一次 SPT.Server.exe 并关闭，再到「环境检测与工具 → 应用 IP 配置」"
+                "选择本目录点一次，即可自动补齐无头脚本与档案配置。"
+            )
+            self.report.warnings.append(msg)
+            self._log(msg, "warn")
         self._end(idx)
 
     def _step_report(self) -> None:

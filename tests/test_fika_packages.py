@@ -12,6 +12,7 @@ from spt_deploy_studio.core.fika_packages import (
     inspect_fika_archive,
     install_fika_component,
 )
+from spt_deploy_studio.core.config_patch import load_jsonc
 from spt_deploy_studio.models import DeployConfig, DeployReport, Mode
 
 
@@ -175,3 +176,41 @@ def test_three_package_deployer_version_mismatch_warns(tmp_path: Path) -> None:
     assert result.error is None
     assert result.report is not None
     assert any("版本不一致" in w for w in result.report.warnings)
+
+
+def test_fresh_install_pregenerates_fika_jsonc(tmp_path: Path) -> None:
+    """服务端 zip 不含 fika.jsonc 时，也应自动写入 forceIp / amount / generate。"""
+    client = _zip(tmp_path / "1.3.5.1.48982.zip", {"EscapeFromTarkov.exe": "MZ"})
+    server = _zip(
+        tmp_path / "SPT-5.0.0.zip",
+        {
+            "SPT_Runtime/SPT.Server.exe": "MZ",
+            "SPT_Runtime/SPT_Data/Server/configs/http.json": json.dumps(
+                {"ip": "127.0.0.1", "port": 6969, "backendIp": "127.0.0.1", "backendPort": 6969}
+            ),
+        },
+    )
+    plug = _plug(tmp_path / "Fika.Release.2.2.6.zip", "2.2.6")
+    srv = _server(tmp_path / "Fika.Server.Release.2.2.6.zip", "2.2.6")
+    result = Deployer(
+        DeployConfig(
+            mode=Mode.FIKA_HOST,
+            client_archive=client,
+            server_archive=server,
+            target_dir=tmp_path / "EFT",
+            lan_ip="192.168.1.45",
+            fika_plug=plug,
+            fika_server=srv,
+            configure_firewall=False,
+        ),
+        DeployCallbacks(log=lambda m, l="info": None, progress=lambda p, s: None, step=lambda i, s: None),
+    ).run()
+    assert result.error is None
+    assert result.report is not None
+    root = result.report.target_dir
+    cfg = load_jsonc(root / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs" / "fika.jsonc")
+    assert cfg["server"]["SPT"]["http"]["backendIp"] == "192.168.1.45"
+    assert cfg["headless"]["profiles"]["amount"] == 1
+    assert cfg["headless"]["scripts"]["generate"] is True
+    assert cfg["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
+    assert any("首次运行提醒" in w for w in result.report.warnings)
