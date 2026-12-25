@@ -19,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -45,6 +46,8 @@ RELEASE_LABELS = {
     "manager": "Fika Headless Manager（无头启动器）",
 }
 COMPONENT_ORDER = ("plugin", "server", "headless", "manager")
+CATALOG_TTL_SECONDS = 30 * 60
+_CATALOG_CACHE: tuple[float, list[ReleaseAsset], str] | None = None
 
 _VER_RE = re.compile(r"(\d+\.\d+\.\d+(?:\.\d+)?)(?!\d)")
 _EFT_RE = re.compile(r"EFT\s+(\d+\.\d+\.\d+(?:\.\d+)?)", re.I)
@@ -188,8 +191,19 @@ def _parse_release(component: str, data: dict) -> ReleaseAsset | None:
     )
 
 
-def fetch_catalog(*, timeout: float = 25.0, per_page: int = 50) -> tuple[list[ReleaseAsset], str]:
-    """拉取官方 4 个仓库的全部 Release 元数据。"""
+def fetch_catalog(
+    *, timeout: float = 25.0, per_page: int = 50, force_refresh: bool = False
+) -> tuple[list[ReleaseAsset], str]:
+    """拉取官方 4 个仓库的全部 Release 元数据（30 分钟内复用缓存，可强制刷新）。"""
+    global _CATALOG_CACHE
+    now = time.monotonic()
+    if (
+        not force_refresh
+        and _CATALOG_CACHE is not None
+        and now - _CATALOG_CACHE[0] < CATALOG_TTL_SECONDS
+    ):
+        return _CATALOG_CACHE[1], _CATALOG_CACHE[2]
+
     catalog: list[ReleaseAsset] = []
     errors: list[str] = []
     for component, repo in RELEASE_REPOS.items():
@@ -206,7 +220,10 @@ def fetch_catalog(*, timeout: float = 25.0, per_page: int = 50) -> tuple[list[Re
                     catalog.append(parsed)
         except (urllib.error.URLError, ValueError, OSError) as exc:
             errors.append(f"{RELEASE_LABELS[component]}：{exc}")
-    return catalog, "; ".join(errors)
+    result = (catalog, "; ".join(errors))
+    if not errors:
+        _CATALOG_CACHE = (now, catalog, "")
+    return result
 
 
 def build_compatibility_groups(catalog: list[ReleaseAsset]) -> list[DownloadGroup]:

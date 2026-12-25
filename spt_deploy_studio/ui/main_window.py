@@ -121,9 +121,13 @@ class CatalogWorker(QThread):
     """后台拉取 project-fika 官方 Release 目录。"""
     finished_catalog = pyqtSignal(object, str)
 
+    def __init__(self, force_refresh: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.force_refresh = force_refresh
+
     def run(self) -> None:
         try:
-            catalog, err = fetch_catalog()
+            catalog, err = fetch_catalog(force_refresh=self.force_refresh)
             self.finished_catalog.emit(build_compatibility_groups(catalog), err)
         except Exception as exc:
             self.finished_catalog.emit([], str(exc))
@@ -180,6 +184,7 @@ class DownloadDialog(QDialog):
 
         intro = QLabel(
             "数据源：https://github.com/project-fika 官方 Release（SHA256 校验）。\n"
+            "版本目录缓存 30 分钟，可点「刷新目录」重新查询。\n"
             + (f"当前识别版本：{identity_text}\n" if identity_text else "当前未识别游戏版本，请手动选择与你游戏匹配的分组：\n")
             + "若列表中没有与你 SPT/EFT 匹配的版本，请点「取消」并自行选择本地压缩包。"
         )
@@ -215,6 +220,14 @@ class DownloadDialog(QDialog):
         layout.addLayout(row)
 
         btns = QHBoxLayout()
+        self.refresh_requested = False
+        refresh = QPushButton("刷新目录")
+        refresh.setObjectName("ghost")
+        def _request_refresh() -> None:
+            self.refresh_requested = True
+            self.accept()
+        refresh.clicked.connect(_request_refresh)
+        btns.addWidget(refresh)
         btns.addStretch(1)
         cancel = QPushButton("取消")
         cancel.setObjectName("secondary")
@@ -1709,13 +1722,13 @@ class MainWindow(QMainWindow):
             return self.c_client.value(), self.s_client.value()
         return None, None
 
-    def _start_download(self, key: str, components: tuple[str, ...]) -> None:
+    def _start_download(self, key: str, components: tuple[str, ...], *, force_refresh: bool = False) -> None:
         if self.download_worker and self.download_worker.isRunning() or self.catalog_worker and self.catalog_worker.isRunning():
             QMessageBox.information(self, "正在下载", "已有一个官方目录查询或下载任务，请稍候。")
             return
-        self.progress_label.setText("正在查询 https://github.com/project-fika 官方 Release…")
+        self.progress_label.setText("正在获取 https://github.com/project-fika 官方 Release 目录…")
         self.log_console.append("查询 project-fika 官方 Release 目录…", "info")
-        self.catalog_worker = CatalogWorker(self)
+        self.catalog_worker = CatalogWorker(force_refresh=force_refresh, parent=self)
         self.catalog_worker.finished_catalog.connect(
             lambda groups, err, k=key, c=components: self._on_catalog_ready(k, c, groups, err)
         )
@@ -1741,6 +1754,9 @@ class MainWindow(QMainWindow):
             )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             self.progress_label.setText("已取消下载")
+            return
+        if dialog.refresh_requested:
+            self._start_download(key, components, force_refresh=True)
             return
         group = dialog.selected_group()
         selected = dialog.selected_components()
