@@ -291,8 +291,12 @@ class MainWindow(QMainWindow):
             obj = "badgeOk" if ok else "badgeWarn"
         elif plug:
             info = inspect_fika_archive(plug)
-            text = f"✓ 已识别 {info.label}" + (f" · 版本 {info.version}" if info.version else "")
+            ver = f" · 版本 {info.version}" if info.version else ""
             obj = "badgeOk" if info.kind in ("plug", "combined") else "badgeWarn"
+            if info.kind in ("plug", "combined"):
+                text = f"✓ 已识别 {info.label}{ver}"
+            else:
+                text = f"⚠ 此字段应选 Fika Plugin 包，当前识别为 {info.label}{ver}"
         else:
             text = ""
             obj = "hint"
@@ -404,14 +408,14 @@ class MainWindow(QMainWindow):
             ("local_headless_standalone", "准备本地 Headless（官方支持有限，建议 64GB 内存）", False),
         ])
         self.fika_standalone = FieldCard(
-            "Fika Plug · 客户端插件 zip（单机版）",
+            "Fika Plugin · 客户端插件 zip（单机版）",
             "含 BepInEx\\plugins\\...\\Fika.Core.dll → 合并到游戏根 BepInEx",
             file_filter=FIKA_FILTER,
             required=False,
         )
         self.server_standalone = FieldCard(
             "Fika Server · 服务端 Mod zip（单机版）",
-            "含 user\\mods\\fika-server → 合并到游戏根；必须与 Plug 版本对应",
+            "含 user\\mods\\fika-server → 合并到游戏根；必须与 Plugin 版本对应",
             file_filter=FIKA_FILTER,
             required=False,
         )
@@ -421,7 +425,7 @@ class MainWindow(QMainWindow):
             file_filter=FIKA_FILTER,
             required=False,
         )
-        self.pair_standalone = QLabel("选择 Plug 与 Server 后自动校验版本对应")
+        self.pair_standalone = QLabel("选择 Plugin 与 Server 后自动校验版本对应")
         self.pair_standalone.setObjectName("hint")
         self._fika_pair_labels.append(self.pair_standalone)
         self.fix_standalone = FieldCard(
@@ -501,9 +505,9 @@ class MainWindow(QMainWindow):
         ip_row.addWidget(self.ip_hint, 1)
         lay.addWidget(ip_card)
 
-        self._section(lay, "Fika 三分包（PC A：Plug + Server 必装；Headless 按需）")
+        self._section(lay, "Fika 三分包（PC A：Plugin + Server 必装；Headless 按需）")
         self.fika_host = FieldCard(
-            "① Fika Plug · 客户端插件 zip（联机必需）",
+            "① Fika Plugin · 客户端插件 zip（联机必需）",
             "Fika-Plugin 的 zip（含 BepInEx\\plugins\\...\\Fika.Core.dll）→ 合并到游戏根 BepInEx",
             file_filter=FIKA_FILTER,
             required=False,
@@ -520,7 +524,7 @@ class MainWindow(QMainWindow):
             file_filter=FIKA_FILTER,
             required=False,
         )
-        self.pair_host = QLabel("Plug 与 Server 必须为同一 Fika 版本；选择后自动校验")
+        self.pair_host = QLabel("Plugin 与 Server 必须为同一 Fika 版本；选择后自动校验")
         self.pair_host.setObjectName("hint")
         self._fika_pair_labels.append(self.pair_host)
         self.fix_host = FieldCard(
@@ -605,12 +609,12 @@ class MainWindow(QMainWindow):
 
         self._section(lay, "Fika 客户端组件（联机必需 · 与 PC A 同版本）")
         self.fika_client = FieldCard(
-            "Fika Plug · 客户端插件 zip（联机必需）",
+            "Fika Plugin · 客户端插件 zip（联机必需）",
             "PC B 只需装 Fika-Plugin 的 zip（含 BepInEx\\plugins\\...\\Fika.Core.dll）；无需 Server 与 Headless 包",
             file_filter=FIKA_FILTER,
             required=False,
         )
-        self.plug_client_info = QLabel("选择 Plug 后自动识别版本；必须与 PC A 的 Fika 版本一致")
+        self.plug_client_info = QLabel("选择 Plugin 后自动识别版本；必须与 PC A 的 Fika 版本一致")
         self.plug_client_info.setObjectName("hint")
         self._fika_role_labels.append(self.plug_client_info)
         self.fix_client = FieldCard("Fika.Core.dll 修复补丁（可选）", "必须与服务器主机使用完全相同的 DLL", file_filter=DLL_FILTER, required=False)

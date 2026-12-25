@@ -313,7 +313,7 @@ class Deployer:
         if fika_required and not find_in_tree(root, FIKA_CORE_DLL, max_depth=5):
             msg = (
                 "未检测到 Fika 客户端插件 Fika.Core.dll：无法加入/创建 Fika 联机战局；"
-                "请提供 Fika Plug 压缩包，或自行运行官方 Fika-Installer.exe 安装 Fika"
+                "请提供 Fika Plugin 压缩包，或自行运行官方 Fika-Installer.exe 安装 Fika"
             )
             self.report.warnings.append(msg)
             self._log(msg, "warn")

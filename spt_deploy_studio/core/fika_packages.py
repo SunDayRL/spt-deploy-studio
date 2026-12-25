@@ -28,7 +28,7 @@ ProgressFn = Callable[[float, str], None]
 CancelFn = Callable[[], bool] | None
 
 KIND_LABELS = {
-    "plug": "Fika Plug（客户端插件）",
+    "plug": "Fika Plugin（客户端插件）",
     "server": "Fika Server（服务端 Mod）",
     "headless": "Fika Headless（无头插件）",
     "combined": "Fika 合并包（plug + server）",
@@ -180,11 +180,11 @@ def check_pair_compatibility(plug, server) -> tuple[bool, str]:
     p = inspect_fika_archive(plug) if plug else None
     s = inspect_fika_archive(server) if server else None
     if p is None or s is None:
-        return False, "请选择 Fika Plug 与 Fika Server 两个压缩包"
+        return False, "请选择 Fika Plugin 与 Fika Server 两个压缩包"
     if p.kind == "installer" or s.kind == "installer":
-        return False, "使用官方 Fika-Installer 时无法预检版本，请确认 Plug 与 Server 为同一发行版"
+        return False, "使用官方 Fika-Installer 时无法预检版本，请确认 Plugin 与 Server 为同一发行版"
     if p.kind not in ("plug", "combined"):
-        return False, f"Fika Plug 字段识别为 {p.label}，请确认选错文件"
+        return False, f"Fika Plugin 字段识别为 {p.label}，请确认选错文件"
     if s.kind not in ("server", "combined"):
         return False, f"Fika Server 字段识别为 {s.label}，请确认选错文件"
     if not p.version or not s.version:
@@ -192,12 +192,12 @@ def check_pair_compatibility(plug, server) -> tuple[bool, str]:
         if status == "ok":
             return True, f"版本对应：{p.version}"
         return False, (
-            f"版本识别不完全（Plug: {p.version or '未知'}，Server: {s.version or '未知'}）；"
+            f"版本识别不完全（Plugin: {p.version or '未知'}，Server: {s.version or '未知'}）；"
             "请确认二者来自同一 Fika 发行版，否则联机会失败"
         )
     if p.version == s.version:
         return True, f"版本对应：{p.version}"
-    return False, f"版本不一致：Plug {p.version} ≠ Server {s.version}，必须更换为同一版本"
+    return False, f"版本不一致：Plugin {p.version} ≠ Server {s.version}，必须更换为同一版本"
 
 
 def _staging_base(staging: Path) -> Path:
