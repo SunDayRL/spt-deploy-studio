@@ -8,6 +8,7 @@ from pathlib import Path
 from spt_deploy_studio.core.archive import _safe_target
 from spt_deploy_studio.core.config_patch import (
     build_headless_start_script,
+    configure_headless,
     load_jsonc,
     patch_client_launcher,
     patch_server_for_lan,
@@ -152,3 +153,42 @@ def test_build_headless_start_script_uses_relative_paths_and_full_startup_order(
         assert script.index("taskkill") < script.index('start "SPT.Server"') < script.index(
             "timeout /t"
         ) < script.index('start "FikaHeadlessManager"')
+
+
+def test_configure_headless_uses_server_bat_and_removes_legacy_generated_bat(tmp_path: Path) -> None:
+    from spt_deploy_studio.constants import FIKA_SERVER_SCRIPT_MARKER
+
+    manager = tmp_path / "FikaHeadlessManager.exe"
+    manager.write_bytes(b"MZ")
+    (tmp_path / "HeadlessConfig.json").write_text("{}", encoding="utf-8")
+    legacy = tmp_path / "Start_Headless.bat"
+    legacy.write_text(f"@echo off\r\n:: {FIKA_SERVER_SCRIPT_MARKER}\r\n", encoding="utf-8")
+
+    logs: list[str] = []
+    patched = configure_headless(
+        tmp_path, "192.168.0.101", 6969, headless_in_root=True,
+        log=lambda msg, level="info": logs.append(msg),
+    )
+    new_bat = tmp_path / "Start_Fika_Server.bat"
+    assert new_bat in patched
+    assert new_bat.is_file()
+    assert FIKA_SERVER_SCRIPT_MARKER in new_bat.read_text(encoding="utf-8")
+    assert not legacy.exists()
+    assert any("已移除旧版启动脚本" in line for line in logs)
+
+
+def test_configure_headless_keeps_user_defined_legacy_bat(tmp_path: Path) -> None:
+    manager = tmp_path / "FikaHeadlessManager.exe"
+    manager.write_bytes(b"MZ")
+    (tmp_path / "HeadlessConfig.json").write_text("{}", encoding="utf-8")
+    legacy = tmp_path / "Start_Headless.bat"
+    legacy.write_text("@echo off\r\necho my custom script\r\n", encoding="utf-8")
+
+    logs: list[str] = []
+    configure_headless(
+        tmp_path, "192.168.0.101", 6969, headless_in_root=True,
+        log=lambda msg, level="info": logs.append(msg),
+    )
+    assert (tmp_path / "Start_Fika_Server.bat").is_file()
+    assert legacy.is_file()
+    assert any("非本工具生成" in line for line in logs)

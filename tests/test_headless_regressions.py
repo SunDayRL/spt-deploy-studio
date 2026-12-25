@@ -249,8 +249,8 @@ def test_existing_install_deploys_fika_and_real_headless_client(tmp_path: Path) 
     assert (root / "BepInEx/plugins/Fika/Fika.Headless.dll").is_file()
     assert not (root / "BepInEx/plugins/Fika/Fika.Headless.dll.disabled").exists()
     assert (root / "FikaHeadlessManager.exe").is_file()
-    assert (root / "Start_Headless.bat").is_file()
-    assert "@echo off" in (root / "Start_Headless.bat").read_text(encoding="utf-8")
+    assert (root / "Start_Fika_Server.bat").is_file()
+    assert "@echo off" in (root / "Start_Fika_Server.bat").read_text(encoding="utf-8")
 
     final = _final_steps(steps)
     assert final[1] == "skipped"
@@ -264,7 +264,7 @@ def test_existing_install_deploys_fika_and_real_headless_client(tmp_path: Path) 
     http_cfg = root / "SPT_Runtime/SPT_Data/Server/configs/http.json"
     assert load_jsonc(http_cfg)["backendIp"] == "192.168.1.45"
     report_text = (root / "SPT部署说明.txt").read_text(encoding="utf-8")
-    assert "Start_Headless.bat" in report_text
+    assert "Start_Fika_Server.bat" in report_text
     assert "以管理员身份运行 Fika-Installer.exe" not in report_text
     assert "没有创建 -Headless 副本" in report_text
 
@@ -285,7 +285,7 @@ def test_existing_headless_dir_is_used_and_reused_without_copy(tmp_path: Path) -
     assert (custom_headless / "BepInEx/plugins/Fika/Fika.Core.dll").is_file()
     assert (custom_headless / "BepInEx/plugins/Fika/Fika.Headless.dll").is_file()
     assert (custom_headless / "FikaHeadlessManager.exe").is_file()
-    assert (custom_headless / "Start_Headless.bat").is_file()
+    assert (custom_headless / "Start_Fika_Server.bat").is_file()
     assert not (root / "BepInEx/plugins/Fika/Fika.Headless.dll").exists()
 
     # 再次部署时可以完全不再提供 Fika 组件包：复用已有目录里已安装的 Fika 与 Headless
@@ -559,7 +559,7 @@ def test_legacy_disabled_headless_plugin_in_existing_dir_is_enabled(tmp_path: Pa
     assert not (headless_dir / HEADLESS_COPY_MARKER).exists()
     assert (headless_dir / "BepInEx/plugins/Fika/Fika.Headless.dll").is_file()
     assert not (headless_dir / "BepInEx/plugins/Fika/Fika.Headless.dll.disabled").exists()
-    assert (headless_dir / "Start_Headless.bat").is_file()
+    assert (headless_dir / "Start_Fika_Server.bat").is_file()
     # 主客户端仍保持禁用，没有被误启用
     assert not (root / "BepInEx/plugins/Fika/Fika.Headless.dll").exists()
     assert (root / "BepInEx/plugins/Fika/Fika.Headless.dll.disabled").is_file()

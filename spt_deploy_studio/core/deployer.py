@@ -593,7 +593,7 @@ class Deployer:
                 "4. 回到这里点击「已生成，继续检测」。\n\n"
                 "程序会立即检测 HeadlessConfig.json，并把它复制到 FikaHeadlessManager.exe 同目录（游戏根目录）；"
                 "若仍未生成，会继续暂停并再次提示；检测到后才会继续写配置和生成报告。\n"
-                "后续需要运行的无头客户端（Start_Headless.bat / FikaHeadlessManager.exe）和防火墙设置，也请你在服务端电脑手动操作。"
+                "后续需要运行的无头客户端（Start_Fika_Server.bat / FikaHeadlessManager.exe）和防火墙设置，也请你在服务端电脑手动操作。"
             )
             self.cb.progress(90, "等待手动生成 Headless 配置 · 请在服务端电脑运行 SPT.Server.exe")
             if not self.cb.confirm("需要在服务端电脑上手动生成 Headless 配置", message):

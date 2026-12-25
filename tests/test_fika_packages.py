@@ -153,7 +153,7 @@ def test_three_package_deployer(tmp_path: Path) -> None:
     assert (root / "BepInEx/plugins/fika/Fika.Headless.dll").is_file()
     assert not (root / "BepInEx/plugins/fika/Fika.Headless.dll.disabled").exists()
     assert (root / "FikaHeadlessManager.exe").is_file()
-    assert (root / "Start_Headless.bat").is_file()
+    assert (root / "Start_Fika_Server.bat").is_file()
     assert not any("版本不一致" in w for w in report.warnings)
 
 

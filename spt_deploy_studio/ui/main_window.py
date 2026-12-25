@@ -1185,7 +1185,7 @@ class MainWindow(QMainWindow):
             "服务端主机不要再启动这个目录里的 SPT.Launcher 当日常游戏客户端；日常游玩请在另一台 PC（PC B）用独立客户端进入。"
             "只有单机同一台电脑既玩游戏又跑本地 Headless 时，才需要独立无头客户端目录（在单机页才会自动创建 ...-Headless 副本）。\n"
             "已自动完成：http.json / fika.jsonc（forceIp、amount、generate、别名）/ "
-            "无头客户端启用 Fika.Headless.dll / Start_Headless.bat。\n"
+            "无头客户端启用 Fika.Headless.dll / Start_Fika_Server.bat。\n"
             "SPT 数据库文件 database\\server.json 保持官方原件（127.0.0.1）不变，SPT 5.x 会校验其哈希，不能改写。\n"
             "若部署目录在本机且已开启「自动首启服务端」：部署阶段会自动运行一次 SPT.Server.exe 生成 HeadlessConfig.json，"
             "工具会把它复制到游戏根目录（与 FikaHeadlessManager.exe 同目录）、写入局域网 IP 并关闭服务端，同时放行本机防火墙 TCP 6969。\n"
@@ -1194,8 +1194,8 @@ class MainWindow(QMainWindow):
             "HeadlessConfig.json（通常在 assets\\scripts\\<档案UID> 下），并复制到游戏根目录；"
             "未生成会继续暂停并再次提示，检测到后才写入 IP/别名并生成报告。\n"
             "新版官方流程不需要 Start_headless_*.ps1；若旧版目录里存在该脚本，工具仍会兼容更新其 BackendUrl。\n"
-            "网络共享/另一台电脑模式下，防火墙以及 Start_Headless.bat 的执行也请在服务端电脑手动操作。\n"
-            "之后只需：① 在服务端电脑双击 Start_Headless.bat（脚本会先关旧进程、启动 SPT.Server.exe、等待 15 秒、再启动 FikaHeadlessManager.exe，不要关闭控制台窗口）"
+            "网络共享/另一台电脑模式下，防火墙以及 Start_Fika_Server.bat 的执行也请在服务端电脑手动操作。\n"
+            "之后只需：① 在服务端电脑双击 Start_Fika_Server.bat（脚本会先关旧进程、启动 SPT.Server.exe、等待 15 秒、再启动 FikaHeadlessManager.exe，不要关闭控制台窗口）"
             " → ② 游戏机 SPT.Launcher → ③ Host Raid 勾选 Use Headless Host。",
             WIKI_REMOTE_HEADLESS_URL,
             "Fika 官方远程无头教程",

@@ -14,10 +14,13 @@ from pathlib import Path
 
 from spt_deploy_studio.constants import (
     FIKA_CORE_DLL,
+    FIKA_SERVER_SCRIPT_MARKER,
+    FIKA_SERVER_START_BAT,
     FIKA_HEADLESS_DLL,
     FIKA_INSTALLER_EXE,
     FIKA_PLUGIN_DIR,
     HEADLESS_CONFIG_FILE,
+    LEGACY_HEADLESS_START_BAT,
     SERVER_EXE,
 )
 from spt_deploy_studio.core.archive import extract_archive, merge_tree
@@ -662,7 +665,7 @@ def configure_headless(
     # 5) 一键启动脚本（无头客户端目录优先）：关闭旧进程 → 启动服务端 → 等待 → 启动 Headless Manager
     launcher_base = headless_dir or root
     manager = _find_files(launcher_base, HEADLESS_MANAGER_EXE, exclude_bepinex=False, max_depth=3)
-    bat = launcher_base / "Start_Headless.bat"
+    bat = launcher_base / FIKA_SERVER_START_BAT
     if manager:
         _detach_if_linked(bat)
         bat.write_text(
@@ -676,7 +679,22 @@ def configure_headless(
             encoding="utf-8",
         )
         patched.append(bat)
-        log(f"已生成 Fika + Headless 一键启动脚本：{bat}", "ok")
+        log(f"已生成 Fika 服务端一键启动脚本：{bat}", "ok")
+        # 清理旧版本生成的 Start_Headless.bat（仅删除带本工具标记的文件，避免误删用户自定义脚本）
+        legacy_bat = launcher_base / LEGACY_HEADLESS_START_BAT
+        if legacy_bat.is_file():
+            try:
+                if FIKA_SERVER_SCRIPT_MARKER in legacy_bat.read_text(encoding="utf-8", errors="ignore"):
+                    legacy_bat.unlink()
+                    log(f"已移除旧版启动脚本：{legacy_bat.name}（已由 {bat.name} 取代）", "ok")
+                else:
+                    log(
+                        f"发现旧启动脚本 {legacy_bat.name}（非本工具生成，已保留）；"
+                        f"建议使用新的 {bat.name}",
+                        "warn",
+                    )
+            except OSError:
+                pass
     else:
         log(
             f"未检测到 {HEADLESS_MANAGER_EXE}：请从 project-fika/Fika-Headless-Manager 下载并放到无头客户端根目录"
@@ -733,6 +751,7 @@ def build_headless_start_script(
     server_path_expr = f"%GAME_DIR%\\{server_rel}"
     lines = [
         "@echo off",
+        f":: {FIKA_SERVER_SCRIPT_MARKER}",
         "chcp 65001 >nul",
         "setlocal enabledelayedexpansion",
         "title SPT + Fika Headless Server",

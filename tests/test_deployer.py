@@ -118,7 +118,7 @@ def test_fika_host_deploy(tmp_path: Path) -> None:
     assert (target / "BepInEx" / "plugins" / "fika" / "Fika.Headless.dll").is_file()
     assert not (target / "BepInEx" / "plugins" / "fika" / "Fika.Headless.dll.disabled").exists()
     assert (target / "FikaHeadlessManager.exe").is_file()
-    assert (target / "Start_Headless.bat").is_file()
+    assert (target / "Start_Fika_Server.bat").is_file()
     assert (target / "HeadlessConfig.json").is_file()
     fika_cfg = target / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs" / "fika.jsonc"
     from spt_deploy_studio.core.config_patch import load_jsonc

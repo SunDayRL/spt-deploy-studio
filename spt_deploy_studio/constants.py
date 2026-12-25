@@ -13,6 +13,10 @@ LAUNCHER_EXE = "SPT.Launcher.exe"
 HEADLESS_MANAGER_EXE = "FikaHeadlessManager.exe"
 FIKA_INSTALLER_EXE = "Fika-Installer.exe"
 HEADLESS_CONFIG_FILE = "HeadlessConfig.json"
+# Fika 服务端主机一键启动脚本（启动 SPT.Server + FikaHeadlessManager，本质是服务器）
+FIKA_SERVER_START_BAT = "Start_Fika_Server.bat"
+LEGACY_HEADLESS_START_BAT = "Start_Headless.bat"
+FIKA_SERVER_SCRIPT_MARKER = "SPT Deploy Studio - Fika Server Launcher"
 
 SERVER_RUNTIME_DIR = "SPT_Runtime"
 FIKA_PLUGIN_DIR = "BepInEx/plugins/fika"
