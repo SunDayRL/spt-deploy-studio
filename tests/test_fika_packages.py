@@ -128,6 +128,7 @@ def test_three_package_deployer(tmp_path: Path) -> None:
         fika_plug=plug,
         fika_server=srv,
         fika_headless=hd,
+        bootstrap_server=False,
         configure_firewall=False,
     )
     result = Deployer(
@@ -201,6 +202,7 @@ def test_fresh_install_pregenerates_fika_jsonc(tmp_path: Path) -> None:
             lan_ip="192.168.1.45",
             fika_plug=plug,
             fika_server=srv,
+            bootstrap_server=False,
             configure_firewall=False,
         ),
         DeployCallbacks(log=lambda m, l="info": None, progress=lambda p, s: None, step=lambda i, s: None),

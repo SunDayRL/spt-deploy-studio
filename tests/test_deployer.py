@@ -98,6 +98,7 @@ def test_fika_host_deploy(tmp_path: Path) -> None:
             fika_pack=fika_pack,
             fika_fix_dll=fix,
             headless=True,
+            bootstrap_server=False,
             configure_firewall=False,
         )
     )

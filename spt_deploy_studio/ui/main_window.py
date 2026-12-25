@@ -541,6 +541,7 @@ class MainWindow(QMainWindow):
         self.opt_host = self._options_card([
             ("headless_host", "自动完成 Headless 配置", True),
             ("headless_copy_host", "创建无头副本（NTFS 硬链接，几乎不占空间）", True),
+            ("bootstrap_server_host", "自动首启服务端生成 Headless 配置再关闭", True),
             ("firewall_host", "自动放行防火墙 TCP 6969", True),
         ])
         lay.addWidget(self.opt_host)
@@ -559,7 +560,9 @@ class MainWindow(QMainWindow):
             "服务端启动顺序（推荐远程 Headless）",
             "已自动完成：http.json / server.json / fika.jsonc（forceIp、amount、generate、别名）/ "
             "Start_headless_*.ps1 / HeadlessConfig.json / 无头副本启用 Fika.Headless.dll / 防火墙 6969。\n"
-            "手动只需：① 启动 SPT.Server.exe → ② 运行无头副本的 Start_Headless.bat（或 Fika Headless Manager）"
+            "已开启「自动首启服务端」时，部署阶段会自动运行一次 SPT.Server.exe 生成 HeadlessConfig.json 与 "
+            "Start_headless_*.ps1、写入局域网 IP 并关闭服务端。\n"
+            "之后只需：① 启动 SPT.Server.exe → ② 运行无头副本的 Start_Headless.bat"
             " → ③ 游戏机 SPT.Launcher → ④ Host Raid 勾选 Use Headless Host。",
             WIKI_REMOTE_HEADLESS_URL,
             "Fika 官方远程无头教程",
@@ -1473,6 +1476,7 @@ class MainWindow(QMainWindow):
             cfg.fika_fix_dll = self.fix_host.value()
             cfg.headless = self.opt_host.findChild(QCheckBox, "headless_host").isChecked()
             cfg.headless_copy = self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked()
+            cfg.bootstrap_server = self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked()
             cfg.headless_alias = self.alias_host.text().strip() or "Headless-1"
             cfg.configure_firewall = self.opt_host.findChild(QCheckBox, "firewall_host").isChecked()
         else:
@@ -1599,6 +1603,7 @@ class MainWindow(QMainWindow):
             "mod_dir": self.mod_dir.text(),
             "headless_host": self.opt_host.findChild(QCheckBox, "headless_host").isChecked(),
             "headless_copy_host": self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked(),
+            "bootstrap_server_host": self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked(),
             "firewall_host": self.opt_host.findChild(QCheckBox, "firewall_host").isChecked(),
             "start_server_standalone": self.opt_standalone.findChild(QCheckBox, "start_server_standalone").isChecked(),
             "fika_local_standalone": self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked(),
@@ -1634,6 +1639,7 @@ class MainWindow(QMainWindow):
         for key, checkbox in (
             ("headless_host", self.opt_host.findChild(QCheckBox, "headless_host")),
             ("headless_copy_host", self.opt_host.findChild(QCheckBox, "headless_copy_host")),
+            ("bootstrap_server_host", self.opt_host.findChild(QCheckBox, "bootstrap_server_host")),
             ("firewall_host", self.opt_host.findChild(QCheckBox, "firewall_host")),
             ("start_server_standalone", self.opt_standalone.findChild(QCheckBox, "start_server_standalone")),
             ("fika_local_standalone", self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone")),

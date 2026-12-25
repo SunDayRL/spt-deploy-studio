@@ -33,6 +33,7 @@ class DeployConfig:
     # 局域网版 · 服务端 + Headless
     headless: bool = True
     headless_copy: bool = True
+    bootstrap_server: bool = True
     headless_alias: str = "Headless-1"
     configure_firewall: bool = True
     overwrite: bool = True

@@ -45,6 +45,7 @@ from spt_deploy_studio.core.fika_packages import (
 )
 from spt_deploy_studio.core.paths import resolve_target_dir
 from spt_deploy_studio.core.report import write_report
+from spt_deploy_studio.core.server_bootstrap import bootstrap_server_configs
 from spt_deploy_studio.models import DeployConfig, DeployReport, Mode
 
 
@@ -417,6 +418,33 @@ class Deployer:
                 cancel_check=self.cb.cancel_check,
             )
 
+        bootstrap_ok = True
+        if (
+            cfg.bootstrap_server
+            and not cfg.reconfigure_only
+            and (host_headless or local_headless)
+            and not (
+                _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8)
+                and _find_glob(root, "Start_headless_*.ps1", max_depth=8)
+            )
+        ):
+            self.cb.progress(90, "自动首启 SPT.Server.exe 生成 Headless 配置…")
+            result = bootstrap_server_configs(
+                root,
+                log=self._log,
+                timeout=120.0,
+                cancel_check=self.cb.cancel_check,
+            )
+            bootstrap_ok = result.ok
+            if result.ok:
+                self._log(result.message, "ok")
+                # 服务端新生成的脚本需要再应用一次局域网 IP
+                self.report.patched_files.extend(p for p in patch_server_for_lan(root, ip, cfg.port, self._log) if p not in self.report.patched_files)
+            else:
+                msg = result.message + "；请手动启动一次 SPT.Server.exe 后到「环境检测与工具 → 应用 IP 配置」补齐"
+                self.report.warnings.append(msg)
+                self._log(msg, "warn")
+
         headless_files = configure_headless(
             root,
             ip,
@@ -436,7 +464,7 @@ class Deployer:
                 "warn",
             )
             self.report.warnings.append("需提供 Fika Headless 包或通过 Fika-Installer 安装 Fika.Headless.dll 后才能启动无头端")
-        if not cfg.reconfigure_only and not (
+        if not cfg.reconfigure_only and bootstrap_ok and not (
             _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8)
             and _find_glob(root, "Start_headless_*.ps1", max_depth=8)
         ):
