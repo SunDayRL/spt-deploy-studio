@@ -471,11 +471,11 @@ class Deployer:
         )
         if not headless_dll_present:
             self._log(
-                "未检测到 Fika.Headless.dll：请提供 Fika Headless 压缩包，或用官方 Fika-Installer 执行 "
-                "Advanced options → Install Fika Headless；其余配置已全部自动完成",
+                "未检测到 Fika.Headless.dll：请提供 project-fika/Fika-Headless 的 zip（UI 中 Headless 字段点「下载」）；"
+                "其余配置已全部自动完成",
                 "warn",
             )
-            self.report.warnings.append("需提供 Fika Headless 包或通过 Fika-Installer 安装 Fika.Headless.dll 后才能启动无头端")
+            self.report.warnings.append("需提供 Fika Headless 包（project-fika/Fika-Headless）后才能启动无头端")
         if not cfg.reconfigure_only and bootstrap_ok and not (
             _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8)
             and _find_glob(root, "Start_headless_*.ps1", max_depth=8)

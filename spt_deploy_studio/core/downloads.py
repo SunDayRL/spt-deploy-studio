@@ -1,9 +1,15 @@
-"""Fika 官方 Release 版本清单与下载（带 SHA256 校验和包类型/版本校验）。
+"""Project Fika 官方 Release 目录、版本匹配与下载校验。
 
-设计原则：
-- 本地已下载的 zip 始终是首选；下载是可选补充入口。
-- 默认只下载「与当前已识别 EFT/SPT build 匹配的官方 Release」，不盲目拉最新。
-- 下载后校验 SHA256、包类型（Plugin/Server/Headless）与 Plugin↔Server 版本对应。
+数据源仅限 https://github.com/project-fika 官方组织：
+- Fika-Plugin           : 客户端 BepInEx 插件（Fika.Core.dll）
+- Fika-Server-CSharp    : 服务端 Mod（fika-server）
+- Fika-Headless         : 无头客户端插件（Fika.Headless.dll）
+- Fika-Headless-Manager : 无头启动器（FikaHeadlessManager.exe）
+
+版本匹配不硬编码任何 build：解析官方 Release 说明中的
+「Compatible with EFT x.y.z.build」「Updated to SPT a.b.c」「Requires Fika x.y.z」，
+与用户已选择的客户端/服务端压缩包识别出的版本进行匹配；
+识别不到版本时绝不自动下载，必须由用户明确选择版本分组。
 """
 
 from __future__ import annotations
@@ -15,15 +21,13 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from spt_deploy_studio.core.fika_packages import (
-    check_pair_compatibility,
-    inspect_fika_archive,
-)
+from spt_deploy_studio.core.fika_packages import inspect_fika_archive
 
 ProgressFn = Callable[[float, str], None]
 
@@ -35,19 +39,23 @@ RELEASE_REPOS = {
     "manager": "project-fika/Fika-Headless-Manager",
 }
 RELEASE_LABELS = {
-    "plugin": "Fika Plugin",
-    "server": "Fika Server",
-    "headless": "Fika Headless",
-    "manager": "Fika Headless Manager",
+    "plugin": "Fika Plugin（客户端插件）",
+    "server": "Fika Server（服务端 Mod）",
+    "headless": "Fika Headless（无头插件）",
+    "manager": "Fika Headless Manager（无头启动器）",
 }
-# 按 EFT build 匹配官方 release（官方文档：v3.0.0 兼容 EFT 1.3.5.48982 / SPT 5.0.0）
-BUILD_COMPATIBILITY = {"48982": "3.0.0"}
-_VER_RE = re.compile(r"(\d+\.\d+\.\d+)")
+COMPONENT_ORDER = ("plugin", "server", "headless", "manager")
+
+_VER_RE = re.compile(r"(\d+\.\d+\.\d+(?:\.\d+)?)(?!\d)")
+_EFT_RE = re.compile(r"EFT\s+(\d+\.\d+\.\d+(?:\.\d+)?)", re.I)
+_SPT_RE = re.compile(r"SPT\s+(\d+\.\d+(?:\.x|\.\d+)?)", re.I)
+_REQUIRES_FIKA_RE = re.compile(r"Requires?\s+Fika(?:\s+(?:Server|Headless|Release))?\s+(\d+\.\d+\.\d+)", re.I)
+_BUILD_RE = re.compile(r"(?<!\d)(\d{5})(?!\d)")
 
 
 @dataclass
 class ReleaseAsset:
-    component: str  # plugin | server | headless
+    component: str
     version: str
     tag: str
     name: str
@@ -55,33 +63,72 @@ class ReleaseAsset:
     size: int = 0
     sha256: str = ""
     published_at: str = ""
+    compatible_eft: str = ""
+    compatible_spt: str = ""
+    requires_fika: str = ""
     notes: str = ""
-    compatible_builds: list[str] | None = None
+
+    @property
+    def build(self) -> str:
+        if self.compatible_eft:
+            parts = self.compatible_eft.split(".")
+            if parts[-1].isdigit() and len(parts[-1]) >= 4:
+                return parts[-1]
+        match = _BUILD_RE.search(self.notes.splitlines()[0] if self.notes else "")
+        return match.group(1) if match else ""
 
     @property
     def label(self) -> str:
-        return f"{RELEASE_LABELS.get(self.component, self.component)} {self.version} ({self.name})"
+        return f"{RELEASE_LABELS[self.component]} {self.version}"
+
+
+@dataclass
+class DownloadGroup:
+    """一组互相兼容的官方组件。"""
+    eft: str = ""
+    spt: str = ""
+    fika_version: str = ""
+    assets: dict[str, ReleaseAsset] = field(default_factory=dict)
+    source: str = "project-fika 官方 Release"
+
+    @property
+    def title(self) -> str:
+        parts = []
+        if self.eft:
+            parts.append(f"EFT {self.eft}")
+        if self.spt:
+            parts.append(f"SPT {self.spt}")
+        if self.fika_version:
+            parts.append(f"Fika {self.fika_version}")
+        return " · ".join(parts) if parts else "未标注版本"
+
+    @property
+    def build(self) -> str:
+        for comp in COMPONENT_ORDER:
+            b = self.assets.get(comp).build if self.assets.get(comp) else ""
+            if b:
+                return b
+        return ""
+
+
+# ---------------------------------------------------------------- 网络
 
 
 def _request_json(url: str, *, timeout: float = 20.0) -> Any:
     req = urllib.request.Request(
         url,
-        headers={
-            "User-Agent": "SPTDeployStudio",
-            "Accept": "application/vnd.github+json",
-        },
+        headers={"User-Agent": "SPTDeployStudio", "Accept": "application/vnd.github+json"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _proxy_opener().open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def _proxy_opener() -> urllib.request.OpenerDirector:
-    """读取环境变量或 git 全局 http.proxy，兼容本机代理配置。"""
     proxies: dict[str, str] = {}
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
         val = os.environ.get(key)
         if val:
-            scheme = "http" if "http" in key.lower() and "https" not in key.lower() else "https"
+            scheme = "http" if "https" not in key.lower() else "https"
             proxies[scheme] = val
     if "https" not in proxies:
         try:
@@ -99,31 +146,34 @@ def _proxy_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler(proxies)) if proxies else urllib.request.build_opener()
 
 
-def _parse_release(repo_component: str, data: dict) -> ReleaseAsset | None:
+# ---------------------------------------------------------------- 解析
+
+
+def _parse_release(component: str, data: dict) -> ReleaseAsset | None:
     tag = str(data.get("tag_name") or "")
-    version = _VER_RE.search(tag)
-    if not version:
+    ver_match = _VER_RE.search(tag)
+    if not ver_match:
         return None
-    ver = version.group(1)
+    ver = ver_match.group(1)
     assets = data.get("assets") or []
-    # 期望：plugin=Fika.Release.X.zip, server=Fika.Server.Release.X.zip, headless=Fika.Headless.X.zip
-    wanted = {
+    expected = {
         "plugin": f"fika.release.{ver}.zip",
         "server": f"fika.server.release.{ver}.zip",
         "headless": f"fika.headless.{ver}.zip",
         "manager": f"fika.headless.manager.{ver}.zip",
-    }[repo_component]
-    asset = next((a for a in assets if str(a.get("name", "")).lower() == wanted), None)
-    if asset is None:
-        asset = next((a for a in assets if str(a.get("name", "")).lower().endswith(".zip")), None)
+    }[component]
+    asset = next((a for a in assets if str(a.get("name", "")).lower() == expected), None)
     if asset is None:
         return None
     digest = str(asset.get("digest") or "")
     sha = digest.split(":", 1)[1] if digest.startswith("sha256:") else ""
     body = str(data.get("body") or "")
-    builds = sorted(set(re.findall(r"(?<!\d)(\d{5})(?!\d)", body))) if repo_component != "manager" else None
+    first_lines = "\n".join(body.splitlines()[:6])
+    eft = _EFT_RE.search(body)
+    spt = _SPT_RE.search(body)
+    requires = _REQUIRES_FIKA_RE.search(body)
     return ReleaseAsset(
-        component=repo_component,
+        component=component,
         version=ver,
         tag=tag,
         name=str(asset["name"]),
@@ -131,58 +181,126 @@ def _parse_release(repo_component: str, data: dict) -> ReleaseAsset | None:
         size=int(asset.get("size") or 0),
         sha256=sha,
         published_at=str(data.get("published_at") or ""),
-        notes=body.splitlines()[0] if body else "",
-        compatible_builds=builds,
+        compatible_eft=eft.group(1) if eft else "",
+        compatible_spt=spt.group(1) if spt else "",
+        requires_fika=requires.group(1) if requires else "",
+        notes=first_lines,
     )
 
 
-def fetch_available_releases(*, timeout: float = 20.0) -> tuple[list[ReleaseAsset], str]:
-    """从 GitHub 官方 Release 拉取最新可用版本清单。返回 (资产列表, 错误说明)。"""
-    opener = _proxy_opener()
-    assets: list[ReleaseAsset] = []
+def fetch_catalog(*, timeout: float = 25.0, per_page: int = 50) -> tuple[list[ReleaseAsset], str]:
+    """拉取官方 4 个仓库的全部 Release 元数据。"""
+    catalog: list[ReleaseAsset] = []
     errors: list[str] = []
     for component, repo in RELEASE_REPOS.items():
         try:
-            req = urllib.request.Request(
-                f"{GITHUB_API}/repos/{repo}/releases/latest",
-                headers={"User-Agent": "SPTDeployStudio", "Accept": "application/vnd.github+json"},
+            data = _request_json(
+                f"{GITHUB_API}/repos/{repo}/releases?per_page={per_page}",
+                timeout=timeout,
             )
-            with opener.open(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            asset = _parse_release(component, data)
-            if asset:
-                assets.append(asset)
-            else:
-                errors.append(f"{RELEASE_LABELS[component]}：未找到匹配的 zip")
+            if not isinstance(data, list):
+                raise ValueError("响应不是 Release 列表")
+            for item in data:
+                parsed = _parse_release(component, item)
+                if parsed:
+                    catalog.append(parsed)
         except (urllib.error.URLError, ValueError, OSError) as exc:
             errors.append(f"{RELEASE_LABELS[component]}：{exc}")
-    return assets, "; ".join(errors)
+    return catalog, "; ".join(errors)
 
 
-def pick_compatible(assets: list[ReleaseAsset], build: str = "") -> list[ReleaseAsset]:
-    """按 EFT build 过滤匹配的资产；无 build 信息时按 Plugin/Server 版本一致性筛选。"""
-    if build and build in BUILD_COMPATIBILITY:
-        want = BUILD_COMPATIBILITY[build]
-        # Headless 自己的版本号与 Plugin/Server 不同（如 2.0.0 对应 Fika 3.0.0），
-        # 因此按「非 headless 版本 == want」选出全套匹配的资产。
-        matched = [a for a in assets if a.version == want or a.component == "headless"]
-        if not any(a.component == "headless" for a in matched) and assets:
-            headless = max((a for a in assets if a.component == "headless"), key=lambda a: a.published_at, default=None)
-            if headless:
-                matched.append(headless)
-        manager = [a for a in assets if a.component == "manager"]
-        if manager and not any(a.component == "manager" for a in matched):
-            matched.append(max(manager, key=lambda a: a.published_at))
-        if matched:
-            return matched
-    # 选 Plugin 与 Server 版本一致的那一组
-    plugins = [a for a in assets if a.component == "plugin"]
-    servers = [a for a in assets if a.component == "server"]
-    common = {p.version for p in plugins} & {s.version for s in servers}
-    if common:
-        latest = max(common, key=lambda v: tuple(int(x) for x in v.split(".")))
-        return [a for a in assets if a.version == latest]
-    return assets
+def build_compatibility_groups(catalog: list[ReleaseAsset]) -> list[DownloadGroup]:
+    """依据官方 Release 说明中的 EFT/SPT/Requires Fika 关系组装兼容分组，按发布时间倒序。"""
+    def _fika_family_match(requires: str, version: str) -> bool:
+        if not requires:
+            return False
+        if requires == version:
+            return True
+        r, v = requires.split("."), version.split(".")
+        return len(r) >= 2 and len(v) >= 2 and r[:2] == v[:2]
+
+    plugins = [a for a in catalog if a.component == "plugin"]
+    servers = [a for a in catalog if a.component == "server"]
+    headless = [a for a in catalog if a.component == "headless"]
+    managers = [a for a in catalog if a.component == "manager"]
+    latest_manager = max(managers, key=lambda a: a.published_at, default=None)
+
+    groups: list[DownloadGroup] = []
+    for plugin in sorted(plugins, key=lambda a: a.published_at, reverse=True):
+        # Server：明确 Requires Fika <plugin.version> 或版本号相同
+        server = next(
+            (s for s in servers if _fika_family_match(s.requires_fika, plugin.version)),
+            None,
+        ) or next(
+            (s for s in servers if s.version.split(".")[:2] == plugin.version.split(".")[:2]),
+            None,
+        )
+        # Headless：明确 Requires Fika <plugin.version>（不依赖 headless 自身版本号）
+        headless_asset = next(
+            (h for h in headless if _fika_family_match(h.requires_fika, plugin.version)),
+            None,
+        )
+        # 若该 plugin 没有配对的 headless 官方说明，则不强行塞入
+        assets = {"plugin": plugin}
+        if server:
+            assets["server"] = server
+        if headless_asset:
+            assets["headless"] = headless_asset
+        if latest_manager:
+            assets["manager"] = latest_manager
+
+        groups.append(
+            DownloadGroup(
+                eft=plugin.compatible_eft,
+                spt=plugin.compatible_spt or (server.compatible_spt if server else ""),
+                fika_version=plugin.version,
+                assets=assets,
+            )
+        )
+    return groups
+
+
+def detect_game_identity(*archives: Path | None) -> tuple[str, str, str]:
+    """从用户选择的客户端/服务端压缩包名识别 (eft版本, build, spt版本)。"""
+    eft = build = spt = ""
+    for archive in archives:
+        if not archive:
+            continue
+        stem = archive.stem
+        m_eft = re.search(r"(?<!\d)(\d+\.\d+\.\d+(?:\.\d+){0,2})(?!\d)", stem)
+        m_spt = re.search(r"(?:SPT|SPTushonka)[^\d]*(\d+\.\d+\.\d+)", stem, re.I)
+        m_build = _BUILD_RE.search(stem)
+        if m_spt:
+            spt = m_spt.group(1)
+        if m_eft and "SPT" not in stem.upper():
+            eft = m_eft.group(1)
+            if m_build:
+                build = m_build.group(1)
+        elif m_build and not build:
+            build = m_build.group(1)
+    return eft, build, spt
+
+
+def match_groups(groups: list[DownloadGroup], *, build: str = "", eft: str = "", spt: str = "") -> list[DownloadGroup]:
+    """按用户实际版本筛选兼容分组；没有可靠版本信息时返回空列表（绝不盲目下载）。"""
+    if not (build or eft or spt):
+        return []
+    scored: list[tuple[int, DownloadGroup]] = []
+    for g in groups:
+        score = 0
+        if build and g.build == build:
+            score += 3
+        if eft and g.eft and (g.eft == eft or g.eft.startswith(eft) or eft.startswith(g.eft)):
+            score += 2
+        if spt and g.spt and g.spt.rstrip("Xx") in spt:
+            score += 1
+        if score:
+            scored.append((score, g))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [g for _, g in scored]
+
+
+# ---------------------------------------------------------------- 下载校验
 
 
 def _sha256(path: Path) -> str:
@@ -193,6 +311,20 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _validate_download(dest: Path, asset: ReleaseAsset) -> None:
+    """校验类型与内容：SHA256 / 大小 / 包类型。"""
+    if asset.component == "manager":
+        with zipfile.ZipFile(dest) as zf:
+            has_manager = any(n.lower().endswith("fikaheadlessmanager.exe") for n in zf.namelist())
+        if not has_manager:
+            raise ValueError(f"下载内容不含 FikaHeadlessManager.exe：{asset.name}")
+        return
+    info = inspect_fika_archive(dest)
+    expected = {"plugin": "plug", "server": "server", "headless": "headless"}[asset.component]
+    if info.kind not in (expected, "combined"):
+        raise ValueError(f"下载内容类型不符：期望 {RELEASE_LABELS[asset.component]}，实际 {info.label}")
+
+
 def download_asset(
     asset: ReleaseAsset,
     dest_dir: Path,
@@ -200,19 +332,22 @@ def download_asset(
     on_progress: ProgressFn | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Path:
-    """下载资产到缓存目录，校验 SHA256 与包类型；已下载且校验通过则直接复用。"""
+    """下载单个官方资产并校验 SHA256 与包类型；已缓存则直接复用。"""
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / asset.name
     if dest.is_file() and asset.sha256 and _sha256(dest).lower() == asset.sha256.lower():
-        if on_progress:
-            on_progress(100, f"已缓存：{asset.name}")
-        return dest
+        try:
+            _validate_download(dest, asset)
+            if on_progress:
+                on_progress(100, f"已缓存：{asset.name}")
+            return dest
+        except (ValueError, zipfile.BadZipFile, OSError):
+            dest.unlink(missing_ok=True)
 
     tmp = dest.with_suffix(dest.suffix + ".part")
-    opener = _proxy_opener()
     req = urllib.request.Request(asset.url, headers={"User-Agent": "SPTDeployStudio"})
     try:
-        with opener.open(req, timeout=60) as resp, tmp.open("wb") as out:
+        with _proxy_opener().open(req, timeout=60) as resp, tmp.open("wb") as out:
             total = asset.size or int(resp.headers.get("Content-Length") or 0)
             done = 0
             while True:
@@ -239,57 +374,29 @@ def download_asset(
         tmp.unlink(missing_ok=True)
         raise ValueError(f"文件大小不符：{asset.name}")
 
-    # inspect_fika_archive 按 .zip 后缀解析，这里先落位再校验，失败则删除
     tmp.replace(dest)
-    if asset.component == "manager":
-        import zipfile
-
-        with zipfile.ZipFile(dest) as zf:
-            has_manager = any(n.lower().endswith("fikaheadlessmanager.exe") for n in zf.namelist())
-        if not has_manager:
-            dest.unlink(missing_ok=True)
-            raise ValueError(f"下载内容不含 FikaHeadlessManager.exe：{asset.name}")
-    else:
-        info = inspect_fika_archive(dest)
-        expected_kind = {"plugin": "plug", "server": "server", "headless": "headless"}[asset.component]
-        if info.kind not in (expected_kind, "combined"):
-            dest.unlink(missing_ok=True)
-            raise ValueError(f"下载内容类型不符：期望 {RELEASE_LABELS[asset.component]}，实际 {info.label}")
-
+    try:
+        _validate_download(dest, asset)
+    except (ValueError, zipfile.BadZipFile, OSError):
+        dest.unlink(missing_ok=True)
+        raise
     if on_progress:
-        on_progress(100, f"下载并校验完成：{asset.name}")
+        on_progress(100, f"已校验：{asset.name}")
     return dest
 
 
-def download_fika_set(
-    build: str = "",
-    *,
+def download_group(
+    group: DownloadGroup,
+    components: tuple[str, ...],
     dest_dir: Path,
+    *,
     on_progress: ProgressFn | None = None,
     cancel_check: Callable[[], bool] | None = None,
-    components: tuple[str, ...] = ("plugin", "server", "headless"),
-) -> tuple[dict[str, Path], str]:
-    """下载并校验一整套匹配的 Fika 官方三包。返回 ({component: path}, 错误说明)。"""
-    assets, err = fetch_available_releases()
-    if err:
-        return {}, err
-    compatible = pick_compatible(assets, build)
-    selected = [a for a in compatible if a.component in components]
-    if "manager" in components and not any(a.component == "manager" for a in selected):
-        managers, merr = fetch_available_releases()
-        extra = [a for a in managers if a.component == "manager"]
-        if extra:
-            selected.append(max(extra, key=lambda a: a.published_at))
+) -> dict[str, Path]:
+    """下载一个兼容分组中的指定组件。"""
+    selected = [group.assets[c] for c in COMPONENT_ORDER if c in components and c in group.assets]
     if not selected:
-        return {}, "未找到匹配的 Fika 官方 Release"
-    pair = [a for a in selected if a.component in ("plugin", "server")]
-    if len(pair) == 2:
-        ok, detail = (pair[0].version == pair[1].version, f"版本对应：{pair[0].version}") if pair[0].version == pair[1].version else (
-            False,
-            f"版本不一致：Plugin {pair[0].version} ≠ Server {pair[1].version}，必须更换为同一版本",
-        )
-        if not ok:
-            return {}, detail
+        raise ValueError("该版本分组没有可下载的组件")
     result: dict[str, Path] = {}
     for idx, asset in enumerate(selected):
         if cancel_check and cancel_check():
@@ -297,9 +404,9 @@ def download_fika_set(
         base = idx / len(selected) * 100
         path = download_asset(
             asset,
-            dest_dir / asset.version,
+            dest_dir / (group.fika_version or "official"),
             on_progress=lambda p, s, b=base: on_progress(b + p / len(selected), s) if on_progress else None,
             cancel_check=cancel_check,
         )
         result[asset.component] = path
-    return result, ""
+    return result

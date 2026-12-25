@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -25,6 +26,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSizePolicy,
     QSpinBox,
@@ -51,7 +53,16 @@ from spt_deploy_studio.constants import (
 )
 from spt_deploy_studio.core.deployer import DeployCallbacks, DeployResult, Deployer
 from spt_deploy_studio.core.environment import environment_summary
-from spt_deploy_studio.core.downloads import download_fika_set
+from spt_deploy_studio.core.downloads import (
+    COMPONENT_ORDER,
+    RELEASE_LABELS,
+    DownloadGroup,
+    build_compatibility_groups,
+    detect_game_identity,
+    download_group,
+    fetch_catalog,
+    match_groups,
+)
 from spt_deploy_studio.core.fika_packages import check_pair_compatibility, inspect_fika_archive
 from spt_deploy_studio.core.modlist import (
     SIDE_LABELS,
@@ -106,13 +117,25 @@ class DeployWorker(QThread):
         self.finished_signal.emit(result)
 
 
+class CatalogWorker(QThread):
+    """后台拉取 project-fika 官方 Release 目录。"""
+    finished_catalog = pyqtSignal(object, str)
+
+    def run(self) -> None:
+        try:
+            catalog, err = fetch_catalog()
+            self.finished_catalog.emit(build_compatibility_groups(catalog), err)
+        except Exception as exc:
+            self.finished_catalog.emit([], str(exc))
+
+
 class DownloadWorker(QThread):
     status = pyqtSignal(float, str)
     finished_download = pyqtSignal(object, str)
 
-    def __init__(self, build: str, components: tuple[str, ...], parent: QWidget | None = None) -> None:
+    def __init__(self, group: DownloadGroup, components: tuple[str, ...], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.build = build
+        self.group = group
         self.components = components
         self._cancel = threading.Event()
 
@@ -125,16 +148,93 @@ class DownloadWorker(QThread):
             or str(Path.home() / ".spt_deploy_studio")
         )
         try:
-            paths, err = download_fika_set(
-                self.build,
-                dest_dir=Path(cache) / "downloads",
-                components=self.components,
+            paths = download_group(
+                self.group,
+                self.components,
+                Path(cache) / "downloads",
                 on_progress=lambda p, s: self.status.emit(p, s),
                 cancel_check=self._cancel.is_set,
             )
-            self.finished_download.emit(paths, err)
+            self.finished_download.emit(paths, "")
         except Exception as exc:
             self.finished_download.emit({}, str(exc))
+
+
+class DownloadDialog(QDialog):
+    """选择官方 Fika 兼容版本分组与组件。"""
+
+    def __init__(
+        self,
+        groups: list[DownloadGroup],
+        default_components: tuple[str, ...],
+        identity_text: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("下载官方 Fika 组件 · project-fika")
+        self.setMinimumWidth(560)
+        self.groups = groups
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(12)
+
+        intro = QLabel(
+            "数据源：https://github.com/project-fika 官方 Release（SHA256 校验）。\n"
+            + (f"当前识别版本：{identity_text}\n" if identity_text else "当前未识别游戏版本，请手动选择与你游戏匹配的分组：\n")
+            + "若列表中没有与你 SPT/EFT 匹配的版本，请点「取消」并自行选择本地压缩包。"
+        )
+        intro.setObjectName("hint")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        self.group_buttons: list[QRadioButton] = []
+        self.radio_group = QButtonGroup(self)
+        self.radio_group.setExclusive(True)
+        for idx, group in enumerate(groups[:14]):
+            comps = "、".join(RELEASE_LABELS[c].split("（")[0] for c in COMPONENT_ORDER if c in group.assets)
+            btn = QRadioButton(f"{group.title}   [{comps}]")
+            btn.setObjectName("fieldLabel")
+            self.radio_group.addButton(btn)
+            self.group_buttons.append(btn)
+            layout.addWidget(btn)
+        if self.group_buttons:
+            self.group_buttons[0].setChecked(True)
+
+        layout.addSpacing(4)
+        section = QLabel("要下载的组件")
+        section.setObjectName("sectionTitle")
+        layout.addWidget(section)
+        self.comp_checks: dict[str, QCheckBox] = {}
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        for comp in COMPONENT_ORDER:
+            cb = QCheckBox(RELEASE_LABELS[comp].split("（")[0])
+            cb.setChecked(comp in default_components)
+            self.comp_checks[comp] = cb
+            row.addWidget(cb)
+        layout.addLayout(row)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("secondary")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("开始下载")
+        ok.setObjectName("primary")
+        ok.setFixedWidth(120)
+        ok.clicked.connect(self.accept)
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        layout.addLayout(btns)
+
+    def selected_group(self) -> DownloadGroup | None:
+        for btn, group in zip(self.group_buttons, self.groups[:14], strict=False):
+            if btn.isChecked():
+                return group
+        return None
+
+    def selected_components(self) -> tuple[str, ...]:
+        return tuple(c for c in COMPONENT_ORDER if self.comp_checks[c].isChecked())
 
 
 class MainWindow(QMainWindow):
@@ -148,7 +248,7 @@ class MainWindow(QMainWindow):
         self.settings = QSettings(ORG_NAME, APP_NAME)
         self.worker: DeployWorker | None = None
         self.download_worker: DownloadWorker | None = None
-        self._manager_path: Path | None = None
+        self.catalog_worker: CatalogWorker | None = None
         self._download_targets: dict[str, FieldCard] = {}
         self.installed_mods: list[InstalledMod] = []
         self.mod_check_results: list[CheckResult] = []
@@ -471,7 +571,14 @@ class MainWindow(QMainWindow):
             "含 Fika.Headless.dll → 仅装到无头副本，不会污染日常客户端",
             file_filter=FIKA_FILTER,
             required=False,
-            extra_button=("下载", self._dl_button("headless_standalone", "headless", "manager")),
+            extra_button=("下载", self._dl_button("headless_standalone", "headless")),
+        )
+        self.manager_standalone = FieldCard(
+            "Fika Headless Manager · 无头启动器 zip（本地 Headless 必需）",
+            "含 FikaHeadlessManager.exe → 放到无头副本根目录",
+            file_filter=FIKA_FILTER,
+            required=False,
+            extra_button=("下载", self._dl_button("manager_standalone", "manager")),
         )
         self.pair_standalone = QLabel("选择 Plugin 与 Server 后自动校验版本对应")
         self.pair_standalone.setObjectName("hint")
@@ -486,6 +593,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.fika_standalone)
         lay.addWidget(self.server_standalone)
         lay.addWidget(self.headless_standalone)
+        lay.addWidget(self.manager_standalone)
         lay.addWidget(self.pair_standalone)
         lay.addWidget(self.fix_standalone)
         lay.addStretch(1)
@@ -575,7 +683,14 @@ class MainWindow(QMainWindow):
             "Fika-Headless 的 zip（含 Fika.Headless.dll，可附 FikaHeadlessManager.exe）→ 只装到无头副本",
             file_filter=FIKA_FILTER,
             required=False,
-            extra_button=("下载", self._dl_button("headless_host", "headless", "manager")),
+            extra_button=("下载", self._dl_button("headless_host", "headless")),
+        )
+        self.manager_host = FieldCard(
+            "④ Fika Headless Manager · 无头启动器 zip（使用无头端时必需）",
+            "含 FikaHeadlessManager.exe → 放到无头副本根目录；与 Headless 插件是两个独立官方包",
+            file_filter=FIKA_FILTER,
+            required=False,
+            extra_button=("下载", self._dl_button("manager_host", "manager")),
         )
         self.pair_host = QLabel("Plugin 与 Server 必须为同一 Fika 版本；选择后自动校验")
         self.pair_host.setObjectName("hint")
@@ -597,6 +712,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.fika_host)
         lay.addWidget(self.server_host)
         lay.addWidget(self.headless_host)
+        lay.addWidget(self.manager_host)
         lay.addWidget(self.pair_host)
         lay.addWidget(self.fix_host)
         self.opt_host = self._options_card([
@@ -1532,8 +1648,8 @@ class MainWindow(QMainWindow):
             cfg.fika_plug = self.fika_standalone.value()
             cfg.fika_server = self.server_standalone.value()
             cfg.fika_headless = self.headless_standalone.value()
-            cfg.fika_manager = self._manager_path
             cfg.fika_fix_dll = self.fix_standalone.value()
+            cfg.fika_manager = self.manager_standalone.value()
         elif mode == Mode.FIKA_HOST:
             cfg.client_archive = self.c_host.value()
             cfg.server_archive = self.s_host.value()
@@ -1543,8 +1659,8 @@ class MainWindow(QMainWindow):
             cfg.fika_plug = self.fika_host.value()
             cfg.fika_server = self.server_host.value()
             cfg.fika_headless = self.headless_host.value()
-            cfg.fika_manager = self._manager_path
             cfg.fika_fix_dll = self.fix_host.value()
+            cfg.fika_manager = self.manager_host.value()
             cfg.headless = self.opt_host.findChild(QCheckBox, "headless_host").isChecked()
             cfg.headless_copy = self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked()
             cfg.bootstrap_server = self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked()
@@ -1583,63 +1699,100 @@ class MainWindow(QMainWindow):
         self._save_settings()
         self._start_worker(self._collect_config(reconfigure=True))
 
-    def _current_build(self) -> str:
+    def _current_game_archives(self) -> tuple[Path | None, Path | None]:
         idx = self.pages.currentIndex()
         if idx == 0:
-            client = self.c_standalone.value()
-        elif idx == 1 and self.fika_subpages.currentIndex() == 0:
-            client = self.c_host.value()
-        elif idx == 1:
-            client = self.c_client.value()
-        else:
-            client = None
-        return detect_from_filename(client).build
+            return self.c_standalone.value(), self.s_standalone.value()
+        if idx == 1 and self.fika_subpages.currentIndex() == 0:
+            return self.c_host.value(), self.s_host.value()
+        if idx == 1:
+            return self.c_client.value(), self.s_client.value()
+        return None, None
 
     def _start_download(self, key: str, components: tuple[str, ...]) -> None:
-        if self.download_worker and self.download_worker.isRunning():
-            QMessageBox.information(self, "正在下载", "已有一个 Fika 下载任务在进行中，请稍候。")
+        if self.download_worker and self.download_worker.isRunning() or self.catalog_worker and self.catalog_worker.isRunning():
+            QMessageBox.information(self, "正在下载", "已有一个官方目录查询或下载任务，请稍候。")
             return
-        build = self._current_build()
-        self.download_worker = DownloadWorker(build, components, self)
-        self.download_worker.status.connect(lambda p, s: self.progress_label.setText(s))
+        self.progress_label.setText("正在查询 https://github.com/project-fika 官方 Release…")
+        self.log_console.append("查询 project-fika 官方 Release 目录…", "info")
+        self.catalog_worker = CatalogWorker(self)
+        self.catalog_worker.finished_catalog.connect(
+            lambda groups, err, k=key, c=components: self._on_catalog_ready(k, c, groups, err)
+        )
+        self.catalog_worker.start()
+
+    def _on_catalog_ready(self, key: str, components: tuple[str, ...], groups: list, err: str) -> None:
+        self.catalog_worker = None
+        if err:
+            self.progress_label.setText("官方目录查询失败")
+            self.log_console.append(f"查询官方 Release 失败：{err}", "error")
+            QMessageBox.warning(self, "查询失败", err)
+            return
+        client_arch, server_arch = self._current_game_archives()
+        eft, build, spt = detect_game_identity(client_arch, server_arch)
+        identity = " / ".join(x for x in (f"EFT {eft}" if eft else "", f"build {build}" if build else "", f"SPT {spt}" if spt else "") if x)
+        matched = match_groups(groups, build=build, eft=eft, spt=spt)
+        candidates = matched or groups
+        dialog = DownloadDialog(candidates, components, identity, self)
+        if not matched:
+            self.log_console.append(
+                "未从已选压缩包识别到游戏版本，请在对话框中手动选择与你 SPT/EFT 对应的官方分组；"
+                "不自动下载任何版本", "warn"
+            )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            self.progress_label.setText("已取消下载")
+            return
+        group = dialog.selected_group()
+        selected = dialog.selected_components()
+        if not group or not selected:
+            return
+        self._run_download(key, group, selected)
+
+    def _run_download(self, key: str, group, components: tuple[str, ...]) -> None:
+        self.download_worker = DownloadWorker(group, components, self)
+        self.download_worker.status.connect(lambda p, s: self.progress_label.setText(f"{group.title} · {s}"))
         self.download_worker.finished_download.connect(
-            lambda paths, err, k=key: self._on_download_finished(k, paths, err)
+            lambda paths, err, k=key, g=group: self._on_download_finished(k, g, paths, err)
         )
         self.start_btn.setEnabled(False)
-        self.log_console.append(
-            f"开始获取官方 Fika 包" + (f"（当前客户端 build {build}）" if build else "（按版本一致性匹配）"),
-            "info",
-        )
-        self.progress_label.setText("正在查询官方 Release…")
+        self.log_console.append(f"开始下载官方分组：{group.title}", "info")
         self.download_worker.start()
 
-    def _on_download_finished(self, key: str, paths: dict, err: str) -> None:
+    def _on_download_finished(self, key: str, group, paths: dict, err: str) -> None:
         self.download_worker = None
         self.start_btn.setEnabled(self.pages.currentIndex() in (0, 1))
         if err:
             self.progress_label.setText("下载失败")
-            self.log_console.append(f"获取 Fika 官方包失败：{err}", "error")
-            QMessageBox.warning(self, "获取失败", err)
+            self.log_console.append(f"下载官方 Fika 包失败：{err}", "error")
+            QMessageBox.warning(self, "下载失败", err)
             return
-        mapping = {
-            "plugin": ("fika_host", "server_host", "headless_host", "fika_client", "fika_standalone", "server_standalone", "headless_standalone"),
-            "server": ("server_host", "server_standalone"),
-            "headless": ("headless_host", "headless_standalone"),
-            "manager": ("headless_host", "headless_standalone"),
-        }
-        if key == "all":
-            for comp, path in paths.items():
-                for field in mapping.get(comp, ()):
-                    getattr(self, field).set_value(path)
-        else:
-            for comp, path in paths.items():
-                getattr(self, key).set_value(path)
-        if "manager" in paths:
-            self._manager_path = paths["manager"]
-        self.progress_label.setText("Fika 官方包已就绪")
-        self.log_console.append(
-            "已下载并校验：" + "、".join(p.name for p in paths.values()), "ok"
-        )
+        # 每个组件只填入自己对应的字段，绝不互相覆盖
+        fields = {
+            "all": {
+                "plugin": ("fika_host", "fika_standalone", "fika_client"),
+                "server": ("server_host", "server_standalone"),
+                "headless": ("headless_host", "headless_standalone"),
+                "manager": ("manager_host", "manager_standalone"),
+            },
+            "fika_host": {"plugin": "fika_host", "server": "server_host", "headless": "headless_host", "manager": "manager_host"},
+            "fika_standalone": {"plugin": "fika_standalone", "server": "server_standalone", "headless": "headless_standalone", "manager": "manager_standalone"},
+            "fika_client": {"plugin": "fika_client"},
+            "server_host": {"server": "server_host"},
+            "server_standalone": {"server": "server_standalone"},
+            "headless_host": {"headless": "headless_host", "manager": "manager_host"},
+            "headless_standalone": {"headless": "headless_standalone", "manager": "manager_standalone"},
+            "manager_host": {"manager": "manager_host"},
+            "manager_standalone": {"manager": "manager_standalone"},
+        }.get(key, {})
+        for comp, path in paths.items():
+            target = fields.get(comp)
+            if isinstance(target, str):
+                getattr(self, target).set_value(path)
+            elif isinstance(target, tuple):
+                for name in target:
+                    getattr(self, name).set_value(path)
+            self.log_console.append(f"已下载并校验 {RELEASE_LABELS[comp]} → {path.name}", "ok")
+        self.progress_label.setText(f"官方组件已就绪：{group.title}")
         self._update_sidebar_versions()
 
     def _on_cancel(self) -> None:
@@ -1710,6 +1863,7 @@ class MainWindow(QMainWindow):
             "fika_standalone": self.fika_standalone.text(),
             "server_standalone": self.server_standalone.text(),
             "headless_standalone": self.headless_standalone.text(),
+            "manager_standalone": self.manager_standalone.text(),
             "fix_standalone": self.fix_standalone.text(),
             "c_host": self.c_host.text(),
             "s_host": self.s_host.text(),
@@ -1719,6 +1873,7 @@ class MainWindow(QMainWindow):
             "fika_host": self.fika_host.text(),
             "server_host": self.server_host.text(),
             "headless_host": self.headless_host.text(),
+            "manager_host": self.manager_host.text(),
             "fix_host": self.fix_host.text(),
             "alias_host": self.alias_host.text(),
             "c_client": self.c_client.text(),
@@ -1731,7 +1886,7 @@ class MainWindow(QMainWindow):
             "reconf_target": self.reconf_target.text(),
             "reconf_ip": self.reconf_ip.text(),
             "mod_dir": self.mod_dir.text(),
-            "headless_host": self.opt_host.findChild(QCheckBox, "headless_host").isChecked(),
+            "opt_headless_host": self.opt_host.findChild(QCheckBox, "headless_host").isChecked(),
             "headless_copy_host": self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked(),
             "bootstrap_server_host": self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked(),
             "firewall_host": self.opt_host.findChild(QCheckBox, "firewall_host").isChecked(),
@@ -1750,8 +1905,10 @@ class MainWindow(QMainWindow):
             "c_standalone", "s_standalone", "t_standalone",
             "fika_standalone", "fix_standalone",
             "server_standalone", "headless_standalone",
+            "manager_standalone",
             "c_host", "s_host", "t_host", "fika_host", "fix_host",
             "server_host", "headless_host",
+            "manager_host",
             "c_client", "s_client", "t_client", "fika_client", "fix_client",
             "reconf_target", "mod_dir",
         ):
@@ -1767,7 +1924,7 @@ class MainWindow(QMainWindow):
             if value is not None:
                 getattr(self, key).setValue(int(value))
         for key, checkbox in (
-            ("headless_host", self.opt_host.findChild(QCheckBox, "headless_host")),
+            ("opt_headless_host", self.opt_host.findChild(QCheckBox, "headless_host")),
             ("headless_copy_host", self.opt_host.findChild(QCheckBox, "headless_copy_host")),
             ("bootstrap_server_host", self.opt_host.findChild(QCheckBox, "bootstrap_server_host")),
             ("firewall_host", self.opt_host.findChild(QCheckBox, "firewall_host")),

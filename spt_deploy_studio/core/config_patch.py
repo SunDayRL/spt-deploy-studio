@@ -611,8 +611,8 @@ def configure_headless(
         log(f"已生成无头启动脚本：{bat}", "ok")
     else:
         log(
-            f"未检测到 {HEADLESS_MANAGER_EXE}：请用官方 Fika-Installer 执行 "
-            "Advanced options → Install Fika Headless 生成无头端后，再启动 Fika Headless Manager",
+            f"未检测到 {HEADLESS_MANAGER_EXE}：请从 project-fika/Fika-Headless-Manager 下载并放到无头副本根目录"
+            "（可在 UI 的 Headless Manager 字段点「下载」）",
             "warn",
         )
     return patched
