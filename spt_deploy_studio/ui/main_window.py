@@ -64,7 +64,17 @@ from spt_deploy_studio.core.downloads import (
     match_groups,
 )
 from spt_deploy_studio.core.fika_packages import check_pair_compatibility, inspect_fika_archive
-from spt_deploy_studio.core.game_sources import download_direct, resolve_source, sources_file
+from spt_deploy_studio.core.official_sources import (
+    EFT_OFFICIAL_PAGE,
+    SPT_INSTALLER_PAGE,
+    SPT_INSTALLER_URL,
+    OfficialMirror,
+    SptRelease,
+    download_official_installer,
+    download_spt_release,
+    fetch_spt_releases,
+    match_release_index,
+)
 from spt_deploy_studio.core.modlist import (
     SIDE_LABELS,
     SIDE_ORDER,
@@ -162,29 +172,180 @@ class DownloadWorker(QThread):
             self.finished_download.emit({}, str(exc))
 
 
-class GameDownloadWorker(QThread):
-    status = pyqtSignal(float, str)
-    finished_download = pyqtSignal(object, str)
+class SptManifestWorker(QThread):
+    """后台读取 SP-Tushonka 官方 release.json 发布清单。"""
+    finished_manifest = pyqtSignal(object, str, str)
 
-    def __init__(self, url: str, dest: Path, sha256: str, parent: QWidget | None = None) -> None:
+    def __init__(self, force_refresh: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.url = url
-        self.dest = dest
-        self.sha256 = sha256
-        self._cancel = threading.Event()
+        self.force_refresh = force_refresh
 
     def run(self) -> None:
         try:
-            path = download_direct(
-                self.url,
-                self.dest,
-                sha256=self.sha256,
+            releases, source, err = fetch_spt_releases(force_refresh=self.force_refresh)
+            self.finished_manifest.emit(releases, source, err)
+        except Exception as exc:  # noqa: BLE001 - 交给 UI 显示
+            self.finished_manifest.emit([], "", str(exc))
+
+
+class SptDownloadWorker(QThread):
+    status = pyqtSignal(float, str)
+    finished_download = pyqtSignal(object, str)
+
+    def __init__(self, release: SptRelease, mirror: OfficialMirror, dest_dir: Path, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.release = release
+        self.mirror = mirror
+        self.dest_dir = Path(dest_dir)
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def run(self) -> None:
+        try:
+            path = download_spt_release(
+                self.release,
+                self.mirror,
+                self.dest_dir,
                 on_progress=lambda p, s: self.status.emit(p, s),
                 cancel_check=self._cancel.is_set,
             )
             self.finished_download.emit(path, "")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.finished_download.emit(None, str(exc))
+
+
+class InstallerDownloadWorker(QThread):
+    status = pyqtSignal(float, str)
+    finished_download = pyqtSignal(object, str)
+
+    def __init__(self, dest_dir: Path, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.dest_dir = Path(dest_dir)
+        self._cancel = threading.Event()
+
+    def run(self) -> None:
+        try:
+            path = download_official_installer(
+                self.dest_dir,
+                on_progress=lambda p, s: self.status.emit(p, s),
+                cancel_check=self._cancel.is_set,
+            )
+            self.finished_download.emit(path, "")
+        except Exception as exc:  # noqa: BLE001
+            self.finished_download.emit(None, str(exc))
+
+
+class SptReleaseDialog(QDialog):
+    """从 SP-Tushonka 官方 release.json 动态列出的 SPT 版本中选择下载。"""
+
+    def __init__(self, releases: list[SptRelease], build: str, spt: str, source: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("下载 SPT 服务端 · SP-Tushonka 官方发布清单")
+        self.setMinimumWidth(720)
+        self.releases = releases
+        self.source = source
+        self.refresh_requested = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+
+        intro = QLabel(
+            "数据源：SP-Tushonka 官方 SPT Installer 使用的 release.json"
+            f"（命中的官方主机：{source or '—'}）。\n"
+            "下方所有版本与镜像均来自官方清单，动态更新；下载后按清单哈希（SHA-256 / Base64 MD5）校验并检查 7z 文件头。\n"
+            + (f"当前识别：EFT build {build}" if build else "当前未从已选压缩包识别到 EFT build，请按你的客户端版本手动选择：")
+        )
+        intro.setObjectName("hint")
+        intro.setWordWrap(True)
+        intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(intro)
+
+        section = QLabel("选择官方发布的 SPT 版本")
+        section.setObjectName("sectionTitle")
+        layout.addWidget(section)
+        self.release_buttons: list[QRadioButton] = []
+        self.release_group = QButtonGroup(self)
+        self.release_group.setExclusive(True)
+        for r in releases:
+            btn = QRadioButton(f"{r.label}   [.7z]")
+            btn.setObjectName("fieldLabel")
+            btn.toggled.connect(self._on_release_changed)
+            self.release_group.addButton(btn)
+            self.release_buttons.append(btn)
+            layout.addWidget(btn)
+        self.release_buttons[match_release_index(releases, build, spt)].setChecked(True)
+
+        mirror_row = QHBoxLayout()
+        mirror_label = QLabel("官方下载镜像")
+        mirror_label.setObjectName("fieldLabel")
+        self.mirror_combo = QComboBox()
+        self.mirror_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mirror_combo.setMinimumContentsLength(20)
+        self.mirror_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        mirror_row.addWidget(mirror_label)
+        mirror_row.addWidget(self.mirror_combo, 1)
+        layout.addLayout(mirror_row)
+
+        self.detail = QLabel("")
+        self.detail.setObjectName("hint")
+        self.detail.setWordWrap(True)
+        self.detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.detail)
+        self._on_release_changed()
+
+        btns = QHBoxLayout()
+        refresh = QPushButton("刷新官方清单")
+        refresh.setObjectName("ghost")
+
+        def _request_refresh() -> None:
+            self.refresh_requested = True
+            self.accept()
+
+        refresh.clicked.connect(_request_refresh)
+        btns.addWidget(refresh)
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("secondary")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("开始下载")
+        ok.setObjectName("primary")
+        ok.setFixedWidth(120)
+        ok.clicked.connect(self.accept)
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        layout.addLayout(btns)
+
+    def _current_release(self) -> SptRelease | None:
+        for btn, release in zip(self.release_buttons, self.releases, strict=False):
+            if btn.isChecked():
+                return release
+        return None
+
+    def _on_release_changed(self, *_args) -> None:
+        if not hasattr(self, "mirror_combo") or not hasattr(self, "detail"):
+            return
+        release = self._current_release()
+        self.mirror_combo.clear()
+        if release is None:
+            return
+        for m in release.mirrors:
+            algo = f" · {m.algorithm}" if m.algorithm else ""
+            self.mirror_combo.addItem(f"{m.name}{algo} — {m.url}", m)
+        runtimes = "、".join(
+            f"{r.get('DisplayName', '')} ≥ {r.get('MinimumVersion', '')}".strip()
+            for r in release.required_runtimes
+        )
+        self.detail.setText(
+            f"运行库要求：{runtimes or '无'}。  运行时目录：{release.runtime_folder or '（根目录）'}。"
+            f"  文件名：{release.archive_name}。  Source: {self.source}"
+        )
+
+    def selected_release_mirror(self) -> tuple[SptRelease | None, OfficialMirror | None]:
+        release = self._current_release()
+        mirror = self.mirror_combo.currentData()
+        return release, mirror if isinstance(mirror, OfficialMirror) else None
 
 
 class DownloadDialog(QDialog):
@@ -215,6 +376,7 @@ class DownloadDialog(QDialog):
         )
         intro.setObjectName("hint")
         intro.setWordWrap(True)
+        intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(intro)
 
         dir_row = QHBoxLayout()
@@ -308,7 +470,9 @@ class MainWindow(QMainWindow):
         self.settings = QSettings(ORG_NAME, APP_NAME)
         self.worker: DeployWorker | None = None
         self.download_worker: DownloadWorker | None = None
-        self.game_download_worker: GameDownloadWorker | None = None
+        self.game_download_worker: SptDownloadWorker | None = None
+        self.spt_manifest_worker: SptManifestWorker | None = None
+        self.installer_worker: InstallerDownloadWorker | None = None
         default_dir = Path(
             os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         ) / "SPT Deploy Studio" / "downloads"
@@ -528,37 +692,116 @@ class MainWindow(QMainWindow):
         return callback
 
     def _on_fetch_game(self, key: str, kind: str) -> None:
-        if self.game_download_worker and self.game_download_worker.isRunning():
-            QMessageBox.information(self, "正在下载", "已有一个游戏/SPT 下载任务，请稍候。")
+        if kind == "client":
+            self._show_official_client_dialog()
+            return
+        if self._game_download_busy():
+            QMessageBox.information(self, "正在下载", "已有一个官方清单查询或下载任务，请稍候。")
+            return
+        self._start_spt_manifest(key)
+
+    def _game_download_busy(self) -> bool:
+        return any(
+            w is not None and w.isRunning()
+            for w in (self.game_download_worker, self.spt_manifest_worker, self.installer_worker)
+        )
+
+    def _start_spt_manifest(self, key: str, *, force_refresh: bool = False) -> None:
+        self.progress_label.setText("正在读取 SP-Tushonka 官方 SPT 发布清单 release.json…")
+        self.log_console.append("读取官方 SPT Installer 的 release.json（patcher.sp-tushonka.com 等官方主机）…", "info")
+        self.spt_manifest_worker = SptManifestWorker(force_refresh=force_refresh, parent=self)
+        self.spt_manifest_worker.finished_manifest.connect(
+            lambda releases, source, err, k=key: self._on_spt_manifest_ready(k, releases, source, err)
+        )
+        self.spt_manifest_worker.start()
+
+    def _on_spt_manifest_ready(self, key: str, releases: list, source: str, err: str) -> None:
+        self.spt_manifest_worker = None
+        if err or not releases:
+            msg = err or "官方 SPT 发布清单为空"
+            self.progress_label.setText("官方 SPT 清单读取失败")
+            self.log_console.append(msg, "error")
+            QMessageBox.warning(self, "读取失败", msg)
             return
         client_arch, server_arch = self._current_game_archives()
-        _, build, _ = detect_game_identity(client_arch, server_arch)
-        url, sha, is_direct = resolve_source(kind, build)
-        if not is_direct:
-            QDesktopServices.openUrl(QUrl(url))
-            self.log_console.append(
-                f"已打开 {('游戏客户端' if kind == 'client' else 'SPT 服务端')} 官方/社区下载页：{url}；"
-                f"如需本工具直接下载，可在 {sources_file()} 配置该 build 的直链", "info"
-            )
-            QMessageBox.information(
-                self,
-                "打开下载页",
-                "官方客户端/SPT 整合包没有稳定直链 API，已为你打开对应的下载页面。\n"
-                "下载完成后点「浏览…」选择本地 zip 即可。\n\n"
-                f"若希望本工具自动下载，可在配置文件中填写直链：\n{sources_file()}",
-            )
+        _, build, spt = detect_game_identity(client_arch, server_arch)
+        dialog = SptReleaseDialog(releases, build, spt, source, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            self.progress_label.setText("已取消下载")
             return
-        filename = url.split("?")[0].rsplit("/", 1)[-1] or f"{kind}_{build or 'latest'}.zip"
-        if not filename.lower().endswith((".zip", ".7z", ".rar")):
-            filename += ".zip"
-        dest = self.download_dir / filename
-        self.game_download_worker = GameDownloadWorker(url, dest, sha, self)
-        self.game_download_worker.status.connect(lambda p, s: self.progress_label.setText(s))
+        if dialog.refresh_requested:
+            self._start_spt_manifest(key, force_refresh=True)
+            return
+        release, mirror = dialog.selected_release_mirror()
+        if release is None or mirror is None:
+            return
+        self._start_spt_download(key, release, mirror)
+
+    def _start_spt_download(self, key: str, release: SptRelease, mirror: OfficialMirror) -> None:
+        self.game_download_worker = SptDownloadWorker(release, mirror, self.download_dir, self)
+        self.game_download_worker.status.connect(lambda p, s: self.progress_label.setText(f"{release.label} · {s}"))
         self.game_download_worker.finished_download.connect(
             lambda path, err, k=key: self._on_game_download_finished(k, path, err)
         )
-        self.log_console.append(f"开始下载 {kind} 压缩包：{url}", "info")
+        self.log_console.append(
+            f"开始下载官方 SPT 发布包：{release.label} ← [{mirror.name}] {mirror.url}"
+            f"（保存到 {self.download_dir}，校验 {mirror.algorithm or '文件头'}）",
+            "info",
+        )
         self.game_download_worker.start()
+
+    def _show_official_client_dialog(self) -> None:
+        client_arch, server_arch = self._current_game_archives()
+        _, build, _ = detect_game_identity(client_arch, server_arch)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("EFT 游戏客户端 · 官方获取方式")
+        box.setText(
+            "SP-Tushonka 官方不发布独立的 EFT 客户端 zip 直链：官方 SPT Installer 会复制你本机已安装的正版客户端，"
+            "再应用官方补丁降到该版本所需的客户端。BSG 的旧客户端 CDN 链接会随线上版本更新而失效。\n\n"
+            "本工具只用官方渠道，不接网盘分流：\n"
+            "• 正版客户端：Battlestate Games 官网（登录账号后由官方启动器下载/更新）\n"
+            "• SP-Tushonka 官方 SPT Installer：自动完成客户端复制与官方降级补丁，再安装 SPT\n\n"
+            f"当前识别 EFT build：{build or '未识别'}。\n"
+            "如果你已有客户端压缩包，点「浏览…」选择它即可；若使用官方 SPT Installer 完成客户端准备，则本工具只需再选 SPT 服务端压缩包。"
+        )
+        bsg_btn = box.addButton("打开 BSG 官方下载页", QMessageBox.ButtonRole.AcceptRole)
+        installer_btn = box.addButton("下载官方 SPT 安装器", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is bsg_btn:
+            QDesktopServices.openUrl(QUrl(EFT_OFFICIAL_PAGE))
+            self.log_console.append(f"已打开 BSG 官方下载页：{EFT_OFFICIAL_PAGE}", "info")
+        elif clicked is installer_btn:
+            self._start_installer_download()
+
+    def _start_installer_download(self) -> None:
+        if self._game_download_busy():
+            QMessageBox.information(self, "正在下载", "已有一个官方清单查询或下载任务，请稍候。")
+            return
+        self.installer_worker = InstallerDownloadWorker(self.download_dir, self)
+        self.installer_worker.status.connect(lambda p, s: self.progress_label.setText(s))
+        self.installer_worker.finished_download.connect(self._on_installer_download_finished)
+        self.log_console.append(f"开始下载 SP-Tushonka 官方 SPT Installer：{SPT_INSTALLER_URL}", "info")
+        self.installer_worker.start()
+
+    def _on_installer_download_finished(self, path, err: str) -> None:
+        self.installer_worker = None
+        if err:
+            self.log_console.append(f"官方 SPT Installer 下载失败：{err}", "error")
+            QMessageBox.warning(self, "下载失败", err)
+            return
+        self.log_console.append(
+            f"已下载官方 SPT Installer：{path}（来自 sp-mod.com/installer → {SPT_INSTALLER_URL}）", "ok"
+        )
+        QMessageBox.information(
+            self,
+            "官方 SPT 安装器已下载",
+            f"已保存到：\n{path}\n\n"
+            "运行它后选择与你客户端匹配的 SPT 版本，它会复制本机正版客户端并应用官方补丁，再安装 SPT 服务端。\n"
+            f"官网说明：{SPT_INSTALLER_PAGE}",
+        )
 
     def _on_game_download_finished(self, key: str, path, err: str) -> None:
         self.game_download_worker = None
@@ -567,7 +810,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "下载失败", err)
             return
         getattr(self, key).set_value(path)
-        self.log_console.append(f"已下载并校验：{path}", "ok")
+        self.log_console.append(f"已下载并通过官方清单哈希校验，回填 SPT 服务端字段：{path}", "ok")
         self._update_sidebar_versions()
 
     def _make_page(self, title: str, desc: str) -> tuple[QWidget, QVBoxLayout]:

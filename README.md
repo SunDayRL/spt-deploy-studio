@@ -8,7 +8,8 @@
 - **局域网版 Fika · 客户端部署（PC B）**：解压客户端（可选附带启动器），把启动器后端地址指向远端服务器局域网 IP，不启用 Headless；只需提供 **Fika Plugin** 包（可识别版本提示与 PC A 保持一致），部署后若未检测到 `Fika.Core.dll` 会给出明确警告。
 - **官方 Fika 包版本匹配下载（本地优先）**：每个 Fika 字段旁都有「下载」按钮，另有「一键下载官方匹配组件」。数据源仅为 `https://github.com/project-fika` 的 4 个官方仓库 Release；解析官方说明中的 `Compatible with EFT <版本>`、`Updated to SPT <版本>`、`Requires Fika <版本>` 组装兼容分组，再与用户已选客户端/服务端压缩包识别出的版本匹配。**未识别到游戏版本时绝不自动下载任何包**，会在对话框中提示手动选择与自己 SPT/EFT 对应的分组；下载后校验 SHA256、包类型与 Plugin/Server 版本一致性并缓存复用（30 分钟目录缓存，可手动刷新）。
 - **下载保存目录**：所有「下载 / 获取」都保存到 `%LOCALAPPDATA%\SPT Deploy Studio\downloads`，可在「环境检测与工具」页或下载弹窗中修改并持久化。
-- **游戏/SPT 压缩包获取入口**：客户端与 SPT 服务端字段提供「获取」按钮；没有稳定直链时直达官方下载页（`sp-mod.com/installer` / `hub.sp-tarkov.com`）或对应社区版本帖，如需本工具直接下载可在 `%LOCALAPPDATA%\SPT Deploy Studio\game_sources.json` 配置该 build 的直链与 SHA256；本地选择始终可用。
+- **SPT 服务端官方清单下载（动态版本，不写死）**：读取 SP-Tushonka 官方 SPT Installer 使用的 `release.json`（主机 `patcher.sp-tushonka.com` / `mirror.sp-tushonka.com` / `si.sp-tushonka.com`），按当前识别到的 EFT build 自动选中对应发布项（也可手动选任意官方版本），并列出该版本的官方镜像；下载后按清单哈希（新版 SHA-256，旧版 Base64 MD5）校验并检查 7z 文件头，清单缓存 30 分钟后失效、也可在对话框点「刷新官方清单」。只使用官方主机，不接网盘。官方清单解析逻辑见 [official_sources.py](C:/Users/admin/Desktop/project/spt-deploy-studio/spt_deploy_studio/core/official_sources.py)。
+- **EFT 游戏客户端（官方渠道）**：SP-Tushonka/BSG 官方不提供旧版本客户端 zip 直链（BSG 旧 CDN 链接随线上更新失效；官方 SPT Installer 的做法是复制本机正版客户端再应用官方降级补丁）。点客户端字段「获取」会说明这一点，并提供「打开 BSG 官方下载页」与「下载官方 SPT 安装器」（`https://patcher.sp-tushonka.com/SPTInstaller.exe`，来自 sp-mod.com/installer）；本地选择压缩包始终可用。
 - **旧版合并包兼容**：核心层仍兼容单一 Fika 合并包与官方 `Fika-Installer.exe`。
 - **环境检测与工具**：逐项检测 7-Zip / .NET 10 / ASP.NET Core 10，缺失项可直接打开官方下载页；列出本机 IPv4 并可一键填入/复制；「我是服务端 PC A / 我是客户端 PC B」明确区分 IP 含义，可对已部署目录只重新应用 IP 配置而无需重新解压。
 - **版本自动识别**：侧边栏根据所选客户端/服务端/Fika 压缩包名，以及已部署目录中的 `EscapeFromTarkov.exe` / `SPT.Server.exe` / `Fika.Core.dll` PE 版本资源与 SPT 配置，动态显示 EFT / SPT / Fika 版本与 build 号。
@@ -34,6 +35,7 @@ spt-deploy-studio/
 │   │   ├── environment.py   # 环境检测
 │   │   ├── fika_packages.py # Fika 三分包识别 / 版本校验 / 定向安装
 │   │   ├── modlist.py       # Mod 清单扫描 / 比对 / JSON 与文本导出
+│   │   ├── official_sources.py # SP-Tushonka 官方 SPT 发布清单解析 / 官方镜像下载校验
 │   │   ├── paths.py         # 版本子目录解析
 │   │   ├── server_bootstrap.py # 自动首启服务端生成 Headless 配置
 │   │   ├── version_detect.py# EFT / SPT / Fika 版本识别
