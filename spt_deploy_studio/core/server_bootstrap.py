@@ -2,7 +2,10 @@
 
 只启动服务端（不启动 Headless 客户端）：
 - fika.jsonc 已由 patch_server_for_lan 预生成（headless.profiles.amount=1, scripts.generate=true）
-- FikaServer 在 SPT.Server.exe 首次启动时生成 HeadlessConfig.json 与 Start_headless_*.ps1
+- FikaServer 在 SPT.Server.exe 首次启动时生成 HeadlessConfig.json
+  （通常在 SPT_Runtime/user/mods/fika-server/assets/scripts/<档案UID>/ 下；
+   官方方式是把它复制/移动到 FikaHeadlessManager.exe 同目录即游戏根目录）。
+  Start_headless_*.ps1 属于可选旧版脚本，不再作为必需。
 - 检测到生成完成（或服务端就绪标记）后，改写 IP 并关闭服务端进程树
 """
 
@@ -142,14 +145,14 @@ def bootstrap_server_configs(
                     message=f"服务端提前退出（退出码 {proc.returncode}）：{tail[:300] or '无输出'}",
                 )
 
-            headless_cfg = _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8)
-            ps1 = _find_glob(root, "Start_headless_*.ps1", max_depth=8)
+            headless_cfg = _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=10)
+            ps1 = _find_glob(root, "Start_headless_*.ps1", max_depth=10)
             with lock:
                 joined = " ".join(output)
             if any(m in joined for m in READY_MARKERS):
                 ready_seen = True
 
-            if headless_cfg and ps1:
+            if headless_cfg:
                 # 再等 1.5 秒让文件写入完成
                 time.sleep(1.5)
                 generated = list(dict.fromkeys([*headless_cfg, *ps1]))
@@ -165,7 +168,7 @@ def bootstrap_server_configs(
                 return BootstrapResult(
                     False,
                     message=(
-                        f"等待 {timeout:.0f} 秒仍未生成 HeadlessConfig.json / Start_headless_*.ps1"
+                        f"等待 {timeout:.0f} 秒仍未生成 HeadlessConfig.json"
                         + ("（服务端已就绪，可能 Fika 服务端版本不支持自动生成）" if ready_seen else "")
                     ),
                 )

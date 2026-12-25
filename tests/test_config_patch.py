@@ -42,15 +42,34 @@ def test_patch_server_for_lan(tmp_path: Path) -> None:
     fika.write_text('{\n  // Fika 配置\n  "headless": {"profiles": {"amount": 0}, "scripts": {"generate": false, "forceIp": "https://127.0.0.1:6969"}}\n}', encoding="utf-8")
 
     logs: list[str] = []
-    patched = patch_server_for_lan(tmp_path, "192.168.1.45", 6969, logs.append)
-    assert len(patched) == 3
+    patched = patch_server_for_lan(tmp_path, "192.168.1.45", 6969, lambda msg, level="info": logs.append(msg))
+    assert len(patched) == 2
     assert load_jsonc(http)["backendIp"] == "192.168.1.45"
     assert load_jsonc(http)["ip"] == "0.0.0.0"
-    assert "192.168.1.45" in db.read_text(encoding="utf-8")
+    # SPT 5.x 会校验 database/server.json 哈希，绝不能改写它
+    assert db.read_text(encoding="utf-8") == '{"backend": "https://127.0.0.1:6969"}'
+    assert not db.with_name(db.name + ".spt_deploy_bak").exists()
     fika_data = load_jsonc(fika)
     assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
     assert fika_data["headless"]["profiles"]["amount"] == 1
     assert (http.with_name(http.name + ".spt_deploy_bak")).is_file()
+
+
+def test_patch_server_for_lan_restores_old_modified_database_server_json(tmp_path: Path) -> None:
+    """旧版本误改 database/server.json 时，重新部署应自动从 .spt_deploy_bak 还原。"""
+    original = '{"backend": "https://127.0.0.1:6969"}'
+    db = tmp_path / "SPT_Runtime" / "SPT_Data" / "Server" / "database" / "server.json"
+    db.parent.mkdir(parents=True)
+    db.write_text(original, encoding="utf-8")
+    backup = db.with_name(db.name + ".spt_deploy_bak")
+    backup.write_text(original, encoding="utf-8")
+    db.write_text('{"backend": "https://192.168.1.45:6969"}', encoding="utf-8")
+
+    logs: list[str] = []
+    patched = patch_server_for_lan(tmp_path, "192.168.1.45", 6969, lambda msg, level="info": logs.append(msg))
+    assert db in patched
+    assert db.read_text(encoding="utf-8") == original
+    assert any("已还原" in line for line in logs)
 
 
 def test_patch_client_launcher(tmp_path: Path) -> None:

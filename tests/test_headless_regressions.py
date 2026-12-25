@@ -599,9 +599,7 @@ def test_network_host_pauses_for_manual_headless_config_and_rechecks(tmp_path: P
             (scripts / "HeadlessConfig.json").write_text(
                 json.dumps({"profileId": "uid777"}), encoding="utf-8"
             )
-            (scripts / "Start_headless_uid777.ps1").write_text(
-                '$BackendUrl = "https://192.168.1.45:6969"\n', encoding="utf-8"
-            )
+            # 官方新版不生成 Start_headless_*.ps1，仅凭 HeadlessConfig.json 就应放行
             return True
         raise AssertionError("检测到生成文件后不应再次提示")
 
@@ -611,6 +609,8 @@ def test_network_host_pauses_for_manual_headless_config_and_rechecks(tmp_path: P
     assert len(confirm_calls) == 2
     assert "SPT.Server.exe" in confirm_calls[0][1]
     assert "手动" in confirm_calls[0][1]
+    assert "Start_headless_*.ps1" not in confirm_calls[0][1]
+    assert "FikaHeadlessManager.exe" in confirm_calls[0][1]
     assert "上次确认后仍未检测到" in confirm_calls[1][1]
     assert bootstrap_calls == []
     assert firewall_calls == []
@@ -621,9 +621,10 @@ def test_network_host_pauses_for_manual_headless_config_and_rechecks(tmp_path: P
     assert report.headless_ready is True
     fika_cfg = root / "SPT_Runtime/user/mods/fika-server/assets/configs/fika.jsonc"
     assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
-    ps1 = root / "SPT_Runtime/user/mods/fika-server/assets/scripts/uid777/Start_headless_uid777.ps1"
-    assert "https://192.168.1.45:6969" in ps1.read_text(encoding="utf-8")
+    # HeadlessConfig.json 已复制到游戏根目录，与 FikaHeadlessManager.exe 同目录
     assert (root / "HeadlessConfig.json").is_file()
+    assert load_jsonc(root / "HeadlessConfig.json") == {"profileId": "uid777"}
+    assert not list(root.rglob("Start_headless_*.ps1"))
     assert any("网络共享" in msg for _level, msg in logs)
     assert any("已检测到" in msg for _level, msg in logs)
     assert any("手动" in msg and "防火墙" in msg for _level, msg in logs)
@@ -659,3 +660,112 @@ def test_server_bootstrap_refuses_network_path(tmp_path: Path, monkeypatch) -> N
     result = sb.bootstrap_server_configs(tmp_path, log=lambda *_args: None)
     assert result.ok is False
     assert "网络共享" in result.message
+
+
+def test_repeat_existing_install_skips_fika_components_but_still_fixes_configs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from spt_deploy_studio.core import deployer as deployer_mod
+    from spt_deploy_studio.core.deploy_state import STATE_FILENAME
+
+    root = _make_existing_root(tmp_path)
+    cfg = _host_config(tmp_path, existing_root=root)
+    first = _run(cfg)
+    assert first.error is None, first.error
+    state_file = root / STATE_FILENAME
+    assert state_file.is_file()
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert {"plug", "server", "headless", "manager"} <= set(state["components"])
+
+    # 模拟用户上次改坏配置：强制 forceIp / backendIp 出错
+    fika_cfg = root / "SPT_Runtime/user/mods/fika-server/assets/configs/fika.jsonc"
+    broken = load_jsonc(fika_cfg)
+    broken["headless"]["scripts"]["forceIp"] = "https://broken:9999"
+    fika_cfg.write_text(json.dumps(broken), encoding="utf-8")
+    http_cfg = root / "SPT_Runtime/SPT_Data/Server/configs/http.json"
+    broken_http = load_jsonc(http_cfg)
+    broken_http["backendIp"] = "127.0.0.1"
+    http_cfg.write_text(json.dumps(broken_http), encoding="utf-8")
+
+    install_calls: list[object] = []
+
+    def forbidden_install(*args, **kwargs):
+        install_calls.append((args, kwargs))
+        raise AssertionError("压缩包与目标文件均未变化的 Fika 组件不应重新解压/安装")
+
+    monkeypatch.setattr(deployer_mod, "install_fika_component", forbidden_install)
+    logs: list[tuple[str, str]] = []
+    second = _run(cfg, logs=logs)
+    assert second.error is None, second.error
+    assert install_calls == []
+    skip_logs = [msg for _level, msg in logs if "跳过重新解压/覆盖" in msg]
+    assert len(skip_logs) == 4  # plug + server + headless + manager
+    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
+    assert load_jsonc(http_cfg)["backendIp"] == "192.168.1.45"
+    assert second.report is not None and second.report.headless_ready is True
+
+
+def test_repeat_archive_deploy_skips_extraction_and_fika_reinstall(tmp_path: Path, monkeypatch) -> None:
+    from spt_deploy_studio.core import deployer as deployer_mod
+    from spt_deploy_studio.core.deploy_state import STATE_FILENAME
+
+    cfg = _host_config(tmp_path)
+    first = _run(cfg)
+    assert first.error is None, first.error
+    assert first.report is not None
+    target = first.report.target_dir
+    state = json.loads((target / STATE_FILENAME).read_text(encoding="utf-8"))
+    assert {"client", "server"} <= set(state["archives"])
+    assert {"plug", "server", "headless", "manager"} <= set(state["components"])
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("已成功解压/安装且校验通过的内容不应重新解压或覆盖")
+
+    monkeypatch.setattr(deployer_mod, "extract_archive", forbidden)
+    monkeypatch.setattr(deployer_mod, "install_fika_component", forbidden)
+    logs: list[tuple[str, str]] = []
+    steps: list[tuple[int, str]] = []
+    second = _run(cfg, logs=logs, steps=steps)
+    assert second.error is None, second.error
+    assert second.report is not None and second.report.headless_ready is True
+    final = _final_steps(steps)
+    assert final[1] == "skipped"
+    assert final[2] == "skipped"
+    messages = [msg for _level, msg in logs]
+    assert sum("跳过重复解压" in msg for msg in messages) == 2
+    assert sum("跳过重新解压/覆盖" in msg for msg in messages) == 4
+
+
+def test_deploy_state_cache_invalidates_when_archive_or_installed_file_changes(tmp_path: Path) -> None:
+    from spt_deploy_studio.core.deploy_state import (
+        STATE_FILENAME,
+        is_component_installed,
+        record_component_installed,
+    )
+
+    archive = _zip(
+        tmp_path / "Fika.Release.3.0.0.zip",
+        {"BepInEx/plugins/Fika/Fika.Core.dll": "core-v1"},
+    )
+    target = tmp_path / "target"
+    plugin = target / "BepInEx/plugins/Fika/Fika.Core.dll"
+    plugin.parent.mkdir(parents=True)
+    plugin.write_bytes(b"core-v1")
+    assert is_component_installed(target, "plug", archive) is False
+
+    record_component_installed(target, "plug", archive, [plugin])
+    assert (target / STATE_FILENAME).is_file()
+    assert is_component_installed(target, "plug", archive) is True
+
+    # 目标文件被删除/改坏 -> 缓存失效
+    plugin.write_bytes(b"core-v1-changed")
+    assert is_component_installed(target, "plug", archive) is False
+    plugin.write_bytes(b"core-v1")
+    assert is_component_installed(target, "plug", archive) is True
+    plugin.unlink()
+    assert is_component_installed(target, "plug", archive) is False
+    plugin.write_bytes(b"core-v1")
+
+    # 换了压缩包内容（同名同路径但内容不同）-> 缓存失效
+    _zip(archive, {"BepInEx/plugins/Fika/Fika.Core.dll": "core-v2-new-content"})
+    assert is_component_installed(target, "plug", archive) is False

@@ -121,11 +121,37 @@ def patch_server_for_lan(
     port: int,
     log: LogFn,
 ) -> list[Path]:
-    """服务器主机：写入 http.json / server.json / fika.jsonc / headless 脚本。"""
+    """服务器主机：写入 http.json / fika.jsonc / headless 脚本。
+
+    注意：绝不修改 SPT_Data/Server/database/server.json —— SPT 5.x 会校验该数据库文件的
+    完整性哈希，直接替换其中的 127.0.0.1 会导致 SPT.Server.exe 报
+    “One or more of SPT's files do not match the ones it shipped with” 并拒绝启动。
+    局域网地址只需通过 http.json 与 fika.jsonc 配置。
+    """
     patched: list[Path] = []
+
+    # 0) 兼容修复：还原旧版本误改过的 database/server.json（存在 .spt_deploy_bak 时）
+    for server_json in _find_files(root, "server.json"):
+        parts = {p.lower() for p in server_json.parts}
+        if "database" not in parts:
+            continue
+        backup = server_json.with_name(server_json.name + ".spt_deploy_bak")
+        if not backup.is_file():
+            continue
+        try:
+            current = server_json.read_text(encoding="utf-8-sig")
+            original = backup.read_text(encoding="utf-8-sig")
+            if current != original:
+                shutil.copy2(backup, server_json)
+                patched.append(server_json)
+                log(f"已还原被旧版本修改的 SPT 数据库文件：{server_json.relative_to(root)}")
+        except OSError as exc:
+            log(f"[警告] 还原 {server_json} 失败：{exc}")
 
     # 1) http.json —— 后端监听与对外地址
     for http_file in _find_files(root, "http.json"):
+        if "database" in {p.lower() for p in http_file.parts}:
+            continue
         try:
             data = load_jsonc(http_file)
             if not isinstance(data.get("ip"), str) and "ip" not in data:
@@ -140,19 +166,6 @@ def patch_server_for_lan(
             log(f"已配置后端地址：{http_file.relative_to(root)} → backendIp={ip}:{port}")
         except (ValueError, OSError) as exc:
             log(f"[警告] 处理 {http_file} 失败：{exc}")
-
-    # 2) server.json —— 数据库内嵌的 127.0.0.1
-    for server_json in _find_files(root, "server.json"):
-        try:
-            text = server_json.read_text(encoding="utf-8-sig")
-            if "127.0.0.1" not in text:
-                continue
-            backup_file(server_json)
-            server_json.write_text(text.replace("127.0.0.1", ip), encoding="utf-8")
-            patched.append(server_json)
-            log(f"已替换数据库地址：{server_json.relative_to(root)}")
-        except OSError as exc:
-            log(f"[警告] 处理 {server_json} 失败：{exc}")
 
     # 3) fika.jsonc —— Fika 服务端与无头端 forceIp
     # 该文件由 Fika 服务端首次启动时生成；首次部署时按官方默认模板预生成，

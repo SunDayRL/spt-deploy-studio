@@ -21,6 +21,12 @@ from spt_deploy_studio.constants import (
     STEP_LABELS,
 )
 from spt_deploy_studio.core.archive import extract_archive, find_in_tree
+from spt_deploy_studio.core.deploy_state import (
+    is_archive_extracted,
+    is_component_installed,
+    record_archive_extracted,
+    record_component_installed,
+)
 from spt_deploy_studio.core.config_patch import (
     HEADLESS_COPY_MARKER,
     _find_files,
@@ -109,6 +115,34 @@ class Deployer:
             cancel_check=self.cb.cancel_check,
             sevenzip=self.sevenzip,
         )
+
+    def _install_fika_cached(
+        self,
+        archive: Path,
+        target_root: Path,
+        cache_key: str,
+        *,
+        component: str | None = None,
+        on_progress: Callable[[float, str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> bool:
+        """已成功安装同一压缩包且文件完好时跳过重复解压/覆盖；否则正常安装并更新校验记录。"""
+        if is_component_installed(target_root, cache_key, archive):
+            self._log(
+                f"已安装且文件校验通过（同一压缩包），跳过重新解压/覆盖：{Path(archive).name} → {target_root}",
+                "ok",
+            )
+            return False
+        changed = install_fika_component(
+            archive,
+            target_root,
+            self._log,
+            component=component or cache_key,
+            on_progress=on_progress,
+            cancel_check=cancel_check or self.cb.cancel_check,
+        )
+        record_component_installed(target_root, cache_key, archive, changed)
+        return True
 
     def run(self) -> DeployResult:
         try:
@@ -310,7 +344,14 @@ class Deployer:
             return
         self._begin(idx)
         assert self.config.client_archive and self.config.target_dir
+        if is_archive_extracted(
+            self.config.target_dir, "client", self.config.client_archive, (CLIENT_EXE,)
+        ):
+            self._log("客户端压缩包此前已成功解压且关键文件校验通过，跳过重复解压", "ok")
+            self._end(idx, "skipped")
+            return
         self._extract(self.config.client_archive, self.config.target_dir)
+        record_archive_extracted(self.config.target_dir, "client", self.config.client_archive)
         self._end(idx)
 
     def _step_extract_server(self) -> None:
@@ -320,7 +361,14 @@ class Deployer:
             return
         self._begin(idx)
         assert self.config.target_dir
+        if is_archive_extracted(
+            self.config.target_dir, "server", self.config.server_archive, (SERVER_EXE, LAUNCHER_EXE)
+        ):
+            self._log("服务端压缩包此前已成功解压且关键文件校验通过，跳过重复解压", "ok")
+            self._end(idx, "skipped")
+            return
         self._extract(self.config.server_archive, self.config.target_dir)
+        record_archive_extracted(self.config.target_dir, "server", self.config.server_archive)
         self._end(idx)
 
     def _step_verify_layout(self) -> None:
@@ -396,17 +444,17 @@ class Deployer:
             if not ok:
                 self.report.warnings.append(detail)
             if cfg.fika_plug:
-                install_fika_component(
-                    cfg.fika_plug, root, self._log, component="plug", on_progress=progress, cancel_check=cancel
+                self._install_fika_cached(
+                    cfg.fika_plug, root, "plug", on_progress=progress, cancel_check=cancel
                 )
             if cfg.fika_server:
-                install_fika_component(
-                    cfg.fika_server, root, self._log, component="server", on_progress=progress, cancel_check=cancel
+                self._install_fika_cached(
+                    cfg.fika_server, root, "server", on_progress=progress, cancel_check=cancel
                 )
         elif cfg.fika_pack:
             # 兼容旧版合并包或官方 Fika-Installer.exe
-            install_fika_component(
-                cfg.fika_pack, root, self._log, component="auto", on_progress=progress, cancel_check=cancel
+            self._install_fika_cached(
+                cfg.fika_pack, root, "pack", component="auto", on_progress=progress, cancel_check=cancel
             )
 
         # 校验服务端组件 fika-server 是否就位（主机/单机 Fika 必需，已有目录里预装也算就位）
@@ -506,12 +554,13 @@ class Deployer:
                 pass
         while True:
             self._check_cancel()
-            headless_cfg = _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8)
-            ps1 = _find_glob(root, "Start_headless_*.ps1", max_depth=8)
-            if headless_cfg and ps1:
+            headless_cfg = _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=10)
+            # 官方新版只需 HeadlessConfig.json（由 SPT.Server.exe 首次启动生成）；
+            # Start_headless_*.ps1 是旧版/可选脚本，不再作为必需条件。
+            if headless_cfg:
                 if attempt:
                     self._log(
-                        f"已检测到服务端生成的 Headless 配置：{headless_cfg[0].name}、{ps1[0].name}",
+                        f"已检测到服务端生成的 Headless 配置：{headless_cfg[0].relative_to(root)}",
                         "ok",
                     )
                 return True
@@ -519,18 +568,18 @@ class Deployer:
             attempt += 1
             if attempt > 1:
                 self._log(
-                    "仍未检测到 HeadlessConfig.json / Start_headless_*.ps1，将继续暂停等待；"
+                    "仍未检测到 HeadlessConfig.json，将继续暂停等待；"
                     "请确认服务端已在服务端电脑启动完成并生成文件",
                     "warn",
                 )
             if self.cb.confirm is None:
                 raise RuntimeError(
                     "部署目录位于网络共享/另一台电脑，本工具不能远程启动对方电脑的 SPT.Server.exe 来生成 Headless 配置。"
-                    "请在服务端电脑上手动运行一次 SPT.Server.exe，等待生成 HeadlessConfig.json 与 Start_headless_*.ps1 后重新部署。"
+                    "请在服务端电脑上手动运行一次 SPT.Server.exe，等待生成 HeadlessConfig.json 后重新部署。"
                 )
 
             prefix = (
-                "上次确认后仍未检测到 HeadlessConfig.json 或 Start_headless_*.ps1。\n\n"
+                "上次确认后仍未检测到 HeadlessConfig.json。\n\n"
                 if attempt > 1
                 else ""
             )
@@ -539,11 +588,12 @@ class Deployer:
                 "本工具不能从这里启动那台电脑上的程序。请在服务端电脑本机手动完成：\n"
                 f"1. 打开上面这个目录在服务端电脑上的本机路径；进入「{server_location}」后运行 SPT.Server.exe；\n"
                 "2. 等待控制台出现 Server has started, happy playing，"
-                "并确认 Fika 已生成 HeadlessConfig.json 与 Start_headless_*.ps1；\n"
+                "并确认 Fika 已生成 HeadlessConfig.json（通常在 assets\\scripts\\<档案 UID> 下）；\n"
                 "3. 生成后关闭服务端窗口；\n"
                 "4. 回到这里点击「已生成，继续检测」。\n\n"
-                "程序会立即检测这两个文件：若仍未生成，会继续暂停并再次提示；检测到后才会继续写配置和生成报告。\n"
-                "后续需要运行的无头客户端（Start_Headless.bat）和防火墙设置，也请你在服务端电脑手动操作。"
+                "程序会立即检测 HeadlessConfig.json，并把它复制到 FikaHeadlessManager.exe 同目录（游戏根目录）；"
+                "若仍未生成，会继续暂停并再次提示；检测到后才会继续写配置和生成报告。\n"
+                "后续需要运行的无头客户端（Start_Headless.bat / FikaHeadlessManager.exe）和防火墙设置，也请你在服务端电脑手动操作。"
             )
             self.cb.progress(90, "等待手动生成 Headless 配置 · 请在服务端电脑运行 SPT.Server.exe")
             if not self.cb.confirm("需要在服务端电脑上手动生成 Headless 配置", message):
@@ -680,29 +730,29 @@ class Deployer:
 
             # 独立无头客户端需要同版本 Fika-Plugin；Remote Headless 直接使用 root，已在上一步安装过
             if cfg.fika_plug and not headless_in_root:
-                install_fika_component(
+                self._install_fika_cached(
                     cfg.fika_plug,
                     headless_dir,
-                    self._log,
+                    "plug",
                     component="plug",
                     on_progress=lambda pct, label: self.cb.progress(35 + pct * 0.15, label),
                     cancel_check=self.cb.cancel_check,
                 )
             if cfg.fika_headless:
-                install_fika_component(
+                self._install_fika_cached(
                     cfg.fika_headless,
                     headless_dir,
-                    self._log,
+                    "headless",
                     component="headless",
                     on_progress=lambda pct, label: self.cb.progress(50 + pct * 0.35, label),
                     cancel_check=self.cb.cancel_check,
                 )
             if cfg.fika_manager:
                 self.cb.progress(85, "安装 Fika Headless Manager…")
-                install_fika_component(
+                self._install_fika_cached(
                     cfg.fika_manager,
                     headless_dir,
-                    self._log,
+                    "manager",
                     component="manager",
                     cancel_check=self.cb.cancel_check,
                 )
@@ -766,8 +816,7 @@ class Deployer:
 
         bootstrap_ok = True
         headless_configs_present = bool(
-            _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8)
-            and _find_glob(root, "Start_headless_*.ps1", max_depth=8)
+            _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=10)
         )
         network_target = is_network_path(root)
         if wants_headless and not cfg.reconfigure_only and not headless_configs_present:
@@ -785,7 +834,7 @@ class Deployer:
                     for p in patch_server_for_lan(root, ip, cfg.port, self._log)
                     if p not in self.report.patched_files
                 )
-                self._log("已检测到 HeadlessConfig.json 与 Start_headless_*.ps1，继续后续配置…", "ok")
+                self._log("已检测到 HeadlessConfig.json，继续后续配置…", "ok")
             elif cfg.bootstrap_server:
                 self.cb.progress(90, "自动首启 SPT.Server.exe 生成 Headless 配置…")
                 result = bootstrap_server_configs(
@@ -826,14 +875,13 @@ class Deployer:
                 f"无头客户端未能启用 {FIKA_HEADLESS_DLL}：请检查 {headless_dir} 中的插件文件与包版本后重新部署"
             )
         if not cfg.reconfigure_only and bootstrap_ok and not (
-            _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=8)
-            and _find_glob(root, "Start_headless_*.ps1", max_depth=8)
+            _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=10)
         ):
             msg = (
                 "首次运行提醒：fika.jsonc 已自动配置（含 forceIp / amount / generate）；"
-                "但 HeadlessConfig.json 与 Start_headless_*.ps1 由 Fika 服务端首次启动 SPT.Server.exe 时生成，"
+                "但 HeadlessConfig.json 由 Fika 服务端首次启动 SPT.Server.exe 时生成，"
                 "当前尚不存在。请先运行一次 SPT.Server.exe 并关闭，再到「环境检测与工具 → 应用 IP 配置」"
-                "选择本目录点一次，即可自动补齐无头脚本与档案配置。"
+                "选择本目录点一次，即可自动把档案配置复制到游戏根目录。"
             )
             self.report.warnings.append(msg)
             self._log(msg, "warn")
