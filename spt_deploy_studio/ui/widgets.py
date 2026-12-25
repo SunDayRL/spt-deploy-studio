@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -205,6 +206,7 @@ class FieldCard(QFrame):
         title.setObjectName("fieldLabel")
         self.badge = QLabel("")
         self.badge.setObjectName("hint")
+        self.badge.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         head.addWidget(title)
         head.addStretch(1)
         head.addWidget(self.badge)
@@ -214,21 +216,24 @@ class FieldCard(QFrame):
             desc = QLabel(hint)
             desc.setObjectName("hint")
             desc.setWordWrap(True)
+            desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             layout.addWidget(desc)
 
         row = QHBoxLayout()
         row.setSpacing(8)
         self.line = PathLineEdit(placeholder)
+        self.line.setMinimumWidth(0)
+        self.line.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.line.textChanged.connect(self._on_text_changed)
         browse = QPushButton("浏览…")
         browse.setObjectName("secondary")
-        browse.setFixedWidth(78)
+        browse.setFixedWidth(70)
         browse.clicked.connect(self._browse)
         if extra_button:
             btn_text, callback = extra_button
             extra = QPushButton(btn_text)
             extra.setObjectName("secondary")
-            extra.setFixedWidth(64)
+            extra.setFixedWidth(56)
             extra.setToolTip("从官方 Release 下载与当前版本匹配的压缩包（仍可手动选择本地文件）")
             extra.clicked.connect(callback)
             row.addWidget(extra)

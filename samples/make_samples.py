@@ -131,8 +131,7 @@ def main() -> None:
         },
     )
 
-    # 5) 单独的修复 DLL 与官方安装器占位文件
-    (HERE / "Fika.Core-Fix1.3-48982.dll").write_text("DEMO-FIKA-CORE-FIX1.3-PATCH", encoding="utf-8")
+    # 5) 官方安装器占位文件
     (HERE / "Fika-Installer.exe").write_text("MZ-DEMO-NOT-A-REAL-EXECUTABLE", encoding="utf-8")
 
     print("\n模拟文件已生成，目录：", HERE)

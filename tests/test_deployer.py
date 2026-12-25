@@ -96,7 +96,6 @@ def test_fika_host_deploy(tmp_path: Path) -> None:
             lan_ip="192.168.1.45",
             port=6969,
             fika_pack=fika_pack,
-            fika_fix_dll=fix,
             headless=True,
             bootstrap_server=False,
             configure_firewall=False,
@@ -105,8 +104,7 @@ def test_fika_host_deploy(tmp_path: Path) -> None:
     assert err is None
     assert report is not None
     assert report.target_dir == target
-    assert (target / "BepInEx" / "plugins" / "fika" / "Fika.Core.dll").read_bytes() == b"fixed-dll"
-    assert (target / "BepInEx" / "plugins" / "fika" / "Fika.Core.dll.spt_deploy_bak").is_file()
+    assert (target / "BepInEx" / "plugins" / "fika" / "Fika.Core.dll").is_file()
     assert (target / "HeadlessConfig.json").is_file()
     http = target / "SPT_Runtime" / "SPT_Data" / "Server" / "configs" / "http.json"
     assert json.loads(http.read_text(encoding="utf-8"))["backendIp"] == "192.168.1.45"

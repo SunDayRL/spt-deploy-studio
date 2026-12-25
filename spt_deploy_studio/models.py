@@ -27,7 +27,6 @@ class DeployConfig:
     fika_manager: Path | None = None
     # 旧版合并包 / Installer（保留兼容）
     fika_pack: Path | None = None
-    fika_fix_dll: Path | None = None
     # 单机版 Fika 配置
     fika_local: bool = False
     local_headless: bool = False

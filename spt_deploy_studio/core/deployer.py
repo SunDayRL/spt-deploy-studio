@@ -23,7 +23,6 @@ from spt_deploy_studio.core.archive import extract_archive, find_in_tree
 from spt_deploy_studio.core.config_patch import (
     _find_files,
     _find_glob,
-    apply_fika_fix,
     apply_firewall_rule,
     configure_headless,
     create_headless_copy,
@@ -112,7 +111,6 @@ class Deployer:
             self._step_extract_server()
             self._step_verify_layout()
             self._step_fika_pack()
-            self._step_fika_fix()
             self._step_lan_config()
             self._step_firewall()
             self._step_headless()
@@ -329,18 +327,8 @@ class Deployer:
             self._log("已确认 Fika.Core.dll 客户端插件存在", "ok")
         self._end(idx)
 
-    def _step_fika_fix(self) -> None:
-        idx = 5
-        if self.config.reconfigure_only or not self.config.fika_fix_dll:
-            self._end(idx, "skipped")
-            return
-        self._begin(idx)
-        assert self.config.target_dir and self.config.fika_fix_dll
-        apply_fika_fix(self.config.fika_fix_dll, self.config.target_dir, self._log)
-        self._end(idx)
-
     def _step_lan_config(self) -> None:
-        idx = 6
+        idx = 5
         cfg, root = self.config, self.config.target_dir
         if cfg.mode == Mode.STANDALONE and not cfg.fika_local:
             self._end(idx, "skipped")
@@ -364,7 +352,7 @@ class Deployer:
         self._end(idx)
 
     def _step_firewall(self) -> None:
-        idx = 7
+        idx = 6
         if self.config.mode != Mode.FIKA_HOST or not self.config.configure_firewall:
             self._end(idx, "skipped")
             return
@@ -377,7 +365,7 @@ class Deployer:
         self._end(idx)
 
     def _step_headless(self) -> None:
-        idx = 8
+        idx = 7
         cfg, root = self.config, self.config.target_dir
         assert root
         host_headless = cfg.mode == Mode.FIKA_HOST and cfg.headless
@@ -491,7 +479,7 @@ class Deployer:
         self._end(idx)
 
     def _step_report(self) -> None:
-        idx = 9
+        idx = 8
         self._begin(idx)
         assert self.config.target_dir
         report_file = write_report(self.report)

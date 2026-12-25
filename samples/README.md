@@ -12,7 +12,6 @@
 | `Fika.Server.Release.2.2.6-demo.zip` | **Fika Server**：服务端 Mod zip，含 `SPT/user/mods/fika-server/package.json`（版本 `2.2.6`，与 Plugin 对应） |
 | `Fika.Headless.2.2.6-demo.zip` | **Fika Headless**：无头插件 zip，含 `BepInEx/plugins/fika/Fika.Headless.dll` 与 `FikaHeadlessManager.exe` |
 | `Fika.3.0.0-spt5.0.48982-demo.zip` | 旧版 Fika 合并包（兼容测试） |
-| `Fika.Core-Fix1.3-48982.dll` | 模拟修复 DLL，测试自动备份并替换 `BepInEx\plugins\fika\Fika.Core.dll` |
 | `Fika-Installer.exe` | 模拟官方安装器占位文件，测试复制到游戏根目录 |
 
 ## 推荐测试顺序
@@ -28,7 +27,7 @@
 2. **局域网版 Fika · 服务端 + Headless（PC A）**
    - 客户端/服务端同上，基础目录 `...\test_out`（实际部署到 `...\test_out\1.3.5.1.48982`；若想与客户端分开可另选基础目录如 `...\test_out\Host`）
    - 本机 IP 会自动探测并填入（可改成 `192.168.1.45` 模拟），无头显示名默认 `Headless-1`
-   - ① Fika Plugin 选 `Fika.Release.2.2.6-demo.zip`，② Fika Server 选 `Fika.Server.Release.2.2.6-demo.zip`（界面会显示「✓ 版本对应：2.2.6」），③ Fika Headless 选 `Fika.Headless.2.2.6-demo.zip`；修复 DLL 可选 `Fika.Core-Fix1.3-48982.dll`
+   - ① Fika Plugin 选 `Fika.Release.2.2.6-demo.zip`，② Fika Server 选 `Fika.Server.Release.2.2.6-demo.zip`（界面会显示「✓ 版本对应：2.2.6」），③ Fika Headless 选 `Fika.Headless.2.2.6-demo.zip`，④ Fika Headless Manager 可选
    - 保持「自动完成 Headless 配置」与「创建无头副本」勾选；可取消「自动放行防火墙 TCP 6969」避免修改系统防火墙
    - 部署后检查：`http.json` 的 `backendIp`、`fika.jsonc` 的 `forceIp`/`amount`/`generate`/`aliases`、`Start_headless_*.ps1`、根目录 `HeadlessConfig.json`、`.spt_deploy_bak` 备份，以及同级 `1.3.5.1.48982-Headless` 无头副本（其中 `Fika.Headless.dll` 已启用并有 `Start_Headless.bat`）
 

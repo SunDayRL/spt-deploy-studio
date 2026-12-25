@@ -351,16 +351,6 @@ def install_fika_pack(
     return changed
 
 
-def apply_fika_fix(dll: Path, root: Path, log: LogFn) -> Path:
-    """替换 BepInEx/plugins/fika/Fika.Core.dll 并自动备份原文件。"""
-    target = root / FIKA_PLUGIN_DIR / FIKA_CORE_DLL
-    target.parent.mkdir(parents=True, exist_ok=True)
-    backup_file(target)
-    shutil.copy2(dll, target)
-    log(f"已应用 Fika.Core.dll 修复补丁 → {target}")
-    return target
-
-
 def apply_firewall_rule(port: int, log: LogFn) -> bool:
     """为 SPT.Server 放行 TCP 端口（需要管理员权限）。"""
     rule = f"SPT Deploy Studio TCP {port}"

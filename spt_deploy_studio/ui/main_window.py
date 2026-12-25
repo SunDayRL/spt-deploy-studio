@@ -64,6 +64,7 @@ from spt_deploy_studio.core.downloads import (
     match_groups,
 )
 from spt_deploy_studio.core.fika_packages import check_pair_compatibility, inspect_fika_archive
+from spt_deploy_studio.core.game_sources import download_direct, resolve_source, sources_file
 from spt_deploy_studio.core.modlist import (
     SIDE_LABELS,
     SIDE_ORDER,
@@ -141,27 +142,49 @@ class DownloadWorker(QThread):
         super().__init__(parent)
         self.group = group
         self.components = components
+        self.dest_dir = Path.home()
         self._cancel = threading.Event()
 
     def cancel(self) -> None:
         self._cancel.set()
 
     def run(self) -> None:
-        cache = (
-            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
-            or str(Path.home() / ".spt_deploy_studio")
-        )
         try:
             paths = download_group(
                 self.group,
                 self.components,
-                Path(cache) / "downloads",
+                self.dest_dir,
                 on_progress=lambda p, s: self.status.emit(p, s),
                 cancel_check=self._cancel.is_set,
             )
             self.finished_download.emit(paths, "")
         except Exception as exc:
             self.finished_download.emit({}, str(exc))
+
+
+class GameDownloadWorker(QThread):
+    status = pyqtSignal(float, str)
+    finished_download = pyqtSignal(object, str)
+
+    def __init__(self, url: str, dest: Path, sha256: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.url = url
+        self.dest = dest
+        self.sha256 = sha256
+        self._cancel = threading.Event()
+
+    def run(self) -> None:
+        try:
+            path = download_direct(
+                self.url,
+                self.dest,
+                sha256=self.sha256,
+                on_progress=lambda p, s: self.status.emit(p, s),
+                cancel_check=self._cancel.is_set,
+            )
+            self.finished_download.emit(path, "")
+        except Exception as exc:
+            self.finished_download.emit(None, str(exc))
 
 
 class DownloadDialog(QDialog):
@@ -172,12 +195,14 @@ class DownloadDialog(QDialog):
         groups: list[DownloadGroup],
         default_components: tuple[str, ...],
         identity_text: str,
+        download_dir: Path,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("下载官方 Fika 组件 · project-fika")
         self.setMinimumWidth(560)
         self.groups = groups
+        self.chosen_dir = Path(download_dir)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 14)
         layout.setSpacing(12)
@@ -191,6 +216,28 @@ class DownloadDialog(QDialog):
         intro.setObjectName("hint")
         intro.setWordWrap(True)
         layout.addWidget(intro)
+
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(8)
+        dir_label = QLabel("下载保存目录")
+        dir_label.setObjectName("fieldLabel")
+        self.dir_edit = QLineEdit(str(self.chosen_dir))
+        self.dir_edit.setReadOnly(True)
+        browse = QPushButton("更改…")
+        browse.setObjectName("secondary")
+        browse.setFixedWidth(70)
+
+        def _pick_dir() -> None:
+            selected = QFileDialog.getExistingDirectory(self, "选择下载保存目录", str(self.chosen_dir))
+            if selected:
+                self.chosen_dir = Path(selected)
+                self.dir_edit.setText(selected)
+
+        browse.clicked.connect(_pick_dir)
+        dir_row.addWidget(dir_label)
+        dir_row.addWidget(self.dir_edit, 1)
+        dir_row.addWidget(browse)
+        layout.addLayout(dir_row)
 
         self.group_buttons: list[QRadioButton] = []
         self.radio_group = QButtonGroup(self)
@@ -261,6 +308,11 @@ class MainWindow(QMainWindow):
         self.settings = QSettings(ORG_NAME, APP_NAME)
         self.worker: DeployWorker | None = None
         self.download_worker: DownloadWorker | None = None
+        self.game_download_worker: GameDownloadWorker | None = None
+        default_dir = Path(
+            os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        ) / "SPT Deploy Studio" / "downloads"
+        self.download_dir = default_dir
         self.catalog_worker: CatalogWorker | None = None
         self._download_targets: dict[str, FieldCard] = {}
         self.installed_mods: list[InstalledMod] = []
@@ -469,6 +521,55 @@ class MainWindow(QMainWindow):
             self._start_download(key, components)
         return callback
 
+    def _game_fetch_button(self, key: str, kind: str):
+        """为游戏/SPT 压缩包字段生成「获取」按钮回调。"""
+        def callback() -> None:
+            self._on_fetch_game(key, kind)
+        return callback
+
+    def _on_fetch_game(self, key: str, kind: str) -> None:
+        if self.game_download_worker and self.game_download_worker.isRunning():
+            QMessageBox.information(self, "正在下载", "已有一个游戏/SPT 下载任务，请稍候。")
+            return
+        client_arch, server_arch = self._current_game_archives()
+        _, build, _ = detect_game_identity(client_arch, server_arch)
+        url, sha, is_direct = resolve_source(kind, build)
+        if not is_direct:
+            QDesktopServices.openUrl(QUrl(url))
+            self.log_console.append(
+                f"已打开 {('游戏客户端' if kind == 'client' else 'SPT 服务端')} 官方/社区下载页：{url}；"
+                f"如需本工具直接下载，可在 {sources_file()} 配置该 build 的直链", "info"
+            )
+            QMessageBox.information(
+                self,
+                "打开下载页",
+                "官方客户端/SPT 整合包没有稳定直链 API，已为你打开对应的下载页面。\n"
+                "下载完成后点「浏览…」选择本地 zip 即可。\n\n"
+                f"若希望本工具自动下载，可在配置文件中填写直链：\n{sources_file()}",
+            )
+            return
+        filename = url.split("?")[0].rsplit("/", 1)[-1] or f"{kind}_{build or 'latest'}.zip"
+        if not filename.lower().endswith((".zip", ".7z", ".rar")):
+            filename += ".zip"
+        dest = self.download_dir / filename
+        self.game_download_worker = GameDownloadWorker(url, dest, sha, self)
+        self.game_download_worker.status.connect(lambda p, s: self.progress_label.setText(s))
+        self.game_download_worker.finished_download.connect(
+            lambda path, err, k=key: self._on_game_download_finished(k, path, err)
+        )
+        self.log_console.append(f"开始下载 {kind} 压缩包：{url}", "info")
+        self.game_download_worker.start()
+
+    def _on_game_download_finished(self, key: str, path, err: str) -> None:
+        self.game_download_worker = None
+        if err:
+            self.log_console.append(f"下载失败：{err}", "error")
+            QMessageBox.warning(self, "下载失败", err)
+            return
+        getattr(self, key).set_value(path)
+        self.log_console.append(f"已下载并校验：{path}", "ok")
+        self._update_sidebar_versions()
+
     def _make_page(self, title: str, desc: str) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -522,7 +623,6 @@ class MainWindow(QMainWindow):
 
     def _build_pages(self) -> None:
         ARCHIVE_FILTER = "压缩包 (*.zip *.7z *.rar);;所有文件 (*.*)"
-        DLL_FILTER = "动态库 (*.dll);;所有文件 (*.*)"
         FIKA_FILTER = "Fika 模组包或安装器 (*.zip *.7z *.rar *.exe);;所有文件 (*.*)"
 
         # ---------- 单机 / 本地 Fika ----------
@@ -532,11 +632,13 @@ class MainWindow(QMainWindow):
             "游戏客户端压缩包",
             "如 1.3.5.1.48982.zip，解压后应包含 EscapeFromTarkov.exe",
             file_filter=ARCHIVE_FILTER,
+            extra_button=("获取", self._game_fetch_button("c_standalone", "client")),
         )
         self.s_standalone = FieldCard(
             "SPT 服务端压缩包",
             "如 SPT-BLEEDINGEDGEMODS-5.0.0-48982-*.zip，解压后应包含 SPT_Runtime\\SPT.Server.exe",
             file_filter=ARCHIVE_FILTER,
+            extra_button=("获取", self._game_fetch_button("s_standalone", "server")),
         )
         self.t_standalone = FieldCard(
             "基础部署目录",
@@ -596,19 +698,12 @@ class MainWindow(QMainWindow):
         self.pair_standalone = QLabel("选择 Plugin 与 Server 后自动校验版本对应")
         self.pair_standalone.setObjectName("hint")
         self._fika_pair_labels.append(self.pair_standalone)
-        self.fix_standalone = FieldCard(
-            "Fika.Core.dll 修复补丁（单机版）",
-            "可选；自动备份并替换 BepInEx\\plugins\\fika\\Fika.Core.dll",
-            file_filter=DLL_FILTER,
-            required=False,
-        )
         lay.addWidget(self.opt_fika_standalone)
         lay.addWidget(self.fika_standalone)
         lay.addWidget(self.server_standalone)
         lay.addWidget(self.headless_standalone)
         lay.addWidget(self.manager_standalone)
         lay.addWidget(self.pair_standalone)
-        lay.addWidget(self.fix_standalone)
         lay.addStretch(1)
         self.pages.addWidget(p)
 
@@ -642,8 +737,8 @@ class MainWindow(QMainWindow):
         # ---- 子页 1：Fika 服务端 + Headless ----
         p_host, lay = self._make_subpage()
         self._section(lay, "归档文件与目录")
-        self.c_host = FieldCard("游戏客户端压缩包", file_filter=ARCHIVE_FILTER)
-        self.s_host = FieldCard("SPT 服务端压缩包", file_filter=ARCHIVE_FILTER)
+        self.c_host = FieldCard("游戏客户端压缩包", file_filter=ARCHIVE_FILTER, extra_button=("获取", self._game_fetch_button("c_host", "client")))
+        self.s_host = FieldCard("SPT 服务端压缩包", file_filter=ARCHIVE_FILTER, extra_button=("获取", self._game_fetch_button("s_host", "server")))
         self.t_host = FieldCard("基础部署目录", "纯英文路径，建议 SSD，预留 ≥ 120GB；实际部署到其下的版本子目录", kind="dir", placeholder="如 E:\\EFT-Headless")
         lay.addWidget(self.c_host)
         lay.addWidget(self.s_host)
@@ -716,18 +811,11 @@ class MainWindow(QMainWindow):
         dl_all_row.addWidget(self.download_all_btn)
         dl_all_row.addStretch(1)
         lay.addLayout(dl_all_row)
-        self.fix_host = FieldCard(
-            "Fika.Core.dll 修复补丁（可选）",
-            "如 48982 的 Fix1.3 单文件补丁；自动备份并替换 BepInEx\\plugins\\fika\\Fika.Core.dll",
-            file_filter=DLL_FILTER,
-            required=False,
-        )
         lay.addWidget(self.fika_host)
         lay.addWidget(self.server_host)
         lay.addWidget(self.headless_host)
         lay.addWidget(self.manager_host)
         lay.addWidget(self.pair_host)
-        lay.addWidget(self.fix_host)
         self.opt_host = self._options_card([
             ("headless_host", "自动完成 Headless 配置", True),
             ("headless_copy_host", "创建无头副本（NTFS 硬链接，几乎不占空间）", True),
@@ -765,12 +853,13 @@ class MainWindow(QMainWindow):
         # ---- 子页 2：Fika 客户端 ----
         p_client, lay = self._make_subpage()
         self._section(lay, "归档文件与目录")
-        self.c_client = FieldCard("游戏客户端压缩包", file_filter=ARCHIVE_FILTER)
+        self.c_client = FieldCard("游戏客户端压缩包", file_filter=ARCHIVE_FILTER, extra_button=("获取", self._game_fetch_button("c_client", "client")))
         self.s_client = FieldCard(
             "SPT 服务端压缩包（可选）",
             "仅用于提取 SPT.Launcher.exe；若已有启动器可不选",
             file_filter=ARCHIVE_FILTER,
             required=False,
+            extra_button=("获取", self._game_fetch_button("s_client", "server")),
         )
         self.t_client = FieldCard("基础部署目录", "纯英文路径；实际部署到其下的版本子目录", kind="dir", placeholder="如 E:\\EFT")
         lay.addWidget(self.c_client)
@@ -815,10 +904,8 @@ class MainWindow(QMainWindow):
         self.plug_client_info = QLabel("选择 Plugin 后自动识别版本；必须与 PC A 的 Fika 版本一致")
         self.plug_client_info.setObjectName("hint")
         self._fika_role_labels.append(self.plug_client_info)
-        self.fix_client = FieldCard("Fika.Core.dll 修复补丁（可选）", "必须与服务器主机使用完全相同的 DLL", file_filter=DLL_FILTER, required=False)
         lay.addWidget(self.fika_client)
         lay.addWidget(self.plug_client_info)
-        lay.addWidget(self.fix_client)
         lay.addWidget(self._info_card(
             "客户端验证",
             "若启动器设置页 URL 仍显示 127.0.0.1，请手动改为服务器 IP。进入主菜单后，左下角应显示 FIKA 版本与 Online players 组件。",
@@ -875,6 +962,15 @@ class MainWindow(QMainWindow):
         self.recheck_btn.clicked.connect(self._refresh_environment)
         env_layout.addWidget(self.recheck_btn, alignment=Qt.AlignmentFlag.AlignRight)
         lay.addWidget(env_card)
+
+        self._section(lay, "下载保存目录")
+        self.download_dir_card = FieldCard(
+            "所有「下载 / 获取」的 zip 保存位置",
+            "Fika 官方组件与配置了直链的游戏/SPT 压缩包都会下载到这里；也可在下载弹窗中临时更改",
+            kind="dir",
+            placeholder=str(self.download_dir),
+        )
+        lay.addWidget(self.download_dir_card)
 
         self._section(lay, "本机 IP 与 IP 重配（已部署目录专用）")
         guide = QLabel("PC A（服务端/无头）填本机 IP；PC B（客户端）填 PC A 的局域网 IP。建议路由器绑定静态 IP。")
@@ -1512,6 +1608,7 @@ class MainWindow(QMainWindow):
         self.cancel_btn.clicked.connect(self._on_cancel)
         self.reconf_btn.clicked.connect(self._on_reconfigure)
         self.open_target_btn.clicked.connect(self._on_open_target)
+        self.download_dir_card.path_changed.connect(self._on_download_dir_changed)
         self.download_all_btn.clicked.connect(
             lambda: self._start_download("all", ("plugin", "server", "headless", "manager"))
         )
@@ -1526,6 +1623,7 @@ class MainWindow(QMainWindow):
             self.s_client, self.fika_client,
             self.server_standalone, self.headless_standalone,
             self.server_host, self.headless_host,
+            self.manager_standalone, self.manager_host,
         ):
             card.path_changed.connect(self._update_resolved_labels)
         for cb in (
@@ -1534,6 +1632,12 @@ class MainWindow(QMainWindow):
         ):
             if cb:
                 cb.toggled.connect(self._update_sidebar_versions)
+
+    def _on_download_dir_changed(self) -> None:
+        value = self.download_dir_card.value()
+        if value:
+            self.download_dir = value
+            self.settings.setValue("download_dir", str(value))
 
     def _toggle_maximize(self) -> None:
         if self.isMaximized():
@@ -1661,7 +1765,6 @@ class MainWindow(QMainWindow):
             cfg.fika_plug = self.fika_standalone.value()
             cfg.fika_server = self.server_standalone.value()
             cfg.fika_headless = self.headless_standalone.value()
-            cfg.fika_fix_dll = self.fix_standalone.value()
             cfg.fika_manager = self.manager_standalone.value()
         elif mode == Mode.FIKA_HOST:
             cfg.client_archive = self.c_host.value()
@@ -1672,7 +1775,6 @@ class MainWindow(QMainWindow):
             cfg.fika_plug = self.fika_host.value()
             cfg.fika_server = self.server_host.value()
             cfg.fika_headless = self.headless_host.value()
-            cfg.fika_fix_dll = self.fix_host.value()
             cfg.fika_manager = self.manager_host.value()
             cfg.headless = self.opt_host.findChild(QCheckBox, "headless_host").isChecked()
             cfg.headless_copy = self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked()
@@ -1686,7 +1788,6 @@ class MainWindow(QMainWindow):
             cfg.lan_ip = self.ip_client.text().strip()
             cfg.port = self.port_client.value()
             cfg.fika_plug = self.fika_client.value()
-            cfg.fika_fix_dll = self.fix_client.value()
         return cfg
 
     # ---------------- 部署执行 ----------------
@@ -1746,7 +1847,7 @@ class MainWindow(QMainWindow):
         identity = " / ".join(x for x in (f"EFT {eft}" if eft else "", f"build {build}" if build else "", f"SPT {spt}" if spt else "") if x)
         matched = match_groups(groups, build=build, eft=eft, spt=spt)
         candidates = matched or groups
-        dialog = DownloadDialog(candidates, components, identity, self)
+        dialog = DownloadDialog(candidates, components, identity, self.download_dir, self)
         if not matched:
             self.log_console.append(
                 "未从已选压缩包识别到游戏版本，请在对话框中手动选择与你 SPT/EFT 对应的官方分组；"
@@ -1758,6 +1859,9 @@ class MainWindow(QMainWindow):
         if dialog.refresh_requested:
             self._start_download(key, components, force_refresh=True)
             return
+        self.download_dir = dialog.chosen_dir
+        self.settings.setValue("download_dir", str(self.download_dir))
+        self.download_dir_card.line.setText(str(self.download_dir))
         group = dialog.selected_group()
         selected = dialog.selected_components()
         if not group or not selected:
@@ -1766,6 +1870,7 @@ class MainWindow(QMainWindow):
 
     def _run_download(self, key: str, group, components: tuple[str, ...]) -> None:
         self.download_worker = DownloadWorker(group, components, self)
+        self.download_worker.dest_dir = self.download_dir
         self.download_worker.status.connect(lambda p, s: self.progress_label.setText(f"{group.title} · {s}"))
         self.download_worker.finished_download.connect(
             lambda paths, err, k=key, g=group: self._on_download_finished(k, g, paths, err)
@@ -1880,7 +1985,6 @@ class MainWindow(QMainWindow):
             "server_standalone": self.server_standalone.text(),
             "headless_standalone": self.headless_standalone.text(),
             "manager_standalone": self.manager_standalone.text(),
-            "fix_standalone": self.fix_standalone.text(),
             "c_host": self.c_host.text(),
             "s_host": self.s_host.text(),
             "t_host": self.t_host.text(),
@@ -1890,7 +1994,6 @@ class MainWindow(QMainWindow):
             "server_host": self.server_host.text(),
             "headless_host": self.headless_host.text(),
             "manager_host": self.manager_host.text(),
-            "fix_host": self.fix_host.text(),
             "alias_host": self.alias_host.text(),
             "c_client": self.c_client.text(),
             "s_client": self.s_client.text(),
@@ -1898,10 +2001,10 @@ class MainWindow(QMainWindow):
             "ip_client": self.ip_client.text(),
             "port_client": self.port_client.value(),
             "fika_client": self.fika_client.text(),
-            "fix_client": self.fix_client.text(),
             "reconf_target": self.reconf_target.text(),
             "reconf_ip": self.reconf_ip.text(),
             "mod_dir": self.mod_dir.text(),
+            "download_dir": str(self.download_dir),
             "opt_headless_host": self.opt_host.findChild(QCheckBox, "headless_host").isChecked(),
             "headless_copy_host": self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked(),
             "bootstrap_server_host": self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked(),
@@ -1919,13 +2022,13 @@ class MainWindow(QMainWindow):
         s = self.settings
         for key in (
             "c_standalone", "s_standalone", "t_standalone",
-            "fika_standalone", "fix_standalone",
+            "fika_standalone",
             "server_standalone", "headless_standalone",
             "manager_standalone",
-            "c_host", "s_host", "t_host", "fika_host", "fix_host",
+            "c_host", "s_host", "t_host", "fika_host",
             "server_host", "headless_host",
             "manager_host",
-            "c_client", "s_client", "t_client", "fika_client", "fix_client",
+            "c_client", "s_client", "t_client", "fika_client",
             "reconf_target", "mod_dir",
         ):
             value = s.value(key)
@@ -1951,6 +2054,10 @@ class MainWindow(QMainWindow):
             value = s.value(key)
             if value is not None and checkbox:
                 checkbox.setChecked(str(value).lower() in ("true", "1"))
+        saved_download_dir = s.value("download_dir")
+        if isinstance(saved_download_dir, str) and saved_download_dir:
+            self.download_dir = Path(saved_download_dir)
+            self.download_dir_card.line.setText(str(saved_download_dir))
         saved_ip = s.value("ip_host")
         if isinstance(saved_ip, str) and saved_ip:
             self.ip_host.setEditText(saved_ip)
