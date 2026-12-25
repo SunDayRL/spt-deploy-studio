@@ -186,6 +186,7 @@ class FieldCard(QFrame):
         file_filter: str = "压缩包 (*.zip *.7z *.rar);;所有文件 (*.*)",
         placeholder: str = "点击浏览，或直接将文件拖到此处",
         required: bool = True,
+        extra_button: tuple[str, object] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -223,6 +224,14 @@ class FieldCard(QFrame):
         browse.setObjectName("secondary")
         browse.setFixedWidth(78)
         browse.clicked.connect(self._browse)
+        if extra_button:
+            btn_text, callback = extra_button
+            extra = QPushButton(btn_text)
+            extra.setObjectName("secondary")
+            extra.setFixedWidth(64)
+            extra.setToolTip("从官方 Release 下载与当前版本匹配的压缩包（仍可手动选择本地文件）")
+            extra.clicked.connect(callback)
+            row.addWidget(extra)
         row.addWidget(self.line, 1)
         row.addWidget(browse)
         layout.addLayout(row)

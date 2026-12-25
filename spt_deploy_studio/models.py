@@ -24,6 +24,7 @@ class DeployConfig:
     fika_plug: Path | None = None
     fika_server: Path | None = None
     fika_headless: Path | None = None
+    fika_manager: Path | None = None
     # 旧版合并包 / Installer（保留兼容）
     fika_pack: Path | None = None
     fika_fix_dll: Path | None = None

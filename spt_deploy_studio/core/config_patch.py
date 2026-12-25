@@ -155,10 +155,22 @@ def patch_server_for_lan(
     # 避免「服务器还没跑过 → 没有 fika.jsonc → Headless 参数写不进去」的死锁。
     fika_cfgs = _find_files(root, "fika.jsonc")
     if not fika_cfgs:
-        fika_dir = root / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs"
-        if not fika_dir.is_dir():
-            alt = root / "user" / "mods" / "fika-server" / "assets" / "configs"
-            fika_dir = alt if alt.is_dir() else fika_dir
+        fika_dir = None
+        for pkg in _find_files(root, "package.json", max_depth=7):
+            if pkg.parent.name.lower() == "fika-server":
+                fika_dir = pkg.parent / "assets" / "configs"
+                break
+        if fika_dir is None:
+            fika_dir = next(
+                (
+                    d for d in (
+                        root / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs",
+                        root / "SPT_Runtime" / "user" / "mods" / "fika-server" / "assets" / "configs",
+                        root / "user" / "mods" / "fika-server" / "assets" / "configs",
+                    ) if d.parent.parent.is_dir()
+                ),
+                root / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs",
+            )
         fika_dir.mkdir(parents=True, exist_ok=True)
         generated = fika_dir / "fika.jsonc"
         generated.write_text(

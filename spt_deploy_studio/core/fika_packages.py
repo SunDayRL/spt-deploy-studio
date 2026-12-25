@@ -101,6 +101,17 @@ def _version_from_filename(name: str) -> str:
     return versions[0] if versions else ""
 
 
+def _norm_ver(text: str) -> str:
+    """统一版本串：3.0.0.0 与 3.0.0 视为同一版本。"""
+    m = _VER_RE.search(text or "")
+    if not m:
+        return ""
+    parts = m.group(1).split(".")
+    while len(parts) > 3 and parts[-1] == "0":
+        parts.pop()
+    return ".".join(parts)
+
+
 def inspect_fika_archive(archive) -> FikaPackageInfo:
     """只读检查 zip 内容以识别包类型、版本与安装归属。"""
     from pathlib import Path
@@ -187,22 +198,31 @@ def check_pair_compatibility(plug, server) -> tuple[bool, str]:
         return False, f"Fika Plugin 字段识别为 {p.label}，请确认选错文件"
     if s.kind not in ("server", "combined"):
         return False, f"Fika Server 字段识别为 {s.label}，请确认选错文件"
-    if not p.version or not s.version:
-        status = "ok" if (p.version and p.version == s.version) else "warn"
-        if status == "ok":
-            return True, f"版本对应：{p.version}"
+    pv, sv = _norm_ver(p.version), _norm_ver(s.version)
+    if not pv or not sv:
+        if pv and pv == sv:
+            return True, f"版本对应：{pv}"
         return False, (
             f"版本识别不完全（Plugin: {p.version or '未知'}，Server: {s.version or '未知'}）；"
             "请确认二者来自同一 Fika 发行版，否则联机会失败"
         )
-    if p.version == s.version:
-        return True, f"版本对应：{p.version}"
-    return False, f"版本不一致：Plugin {p.version} ≠ Server {s.version}，必须更换为同一版本"
+    if pv == sv:
+        return True, f"版本对应：{sv}"
+    return False, f"版本不一致：Plugin {pv} ≠ Server {sv}，必须更换为同一版本"
 
 
 def _staging_base(staging: Path) -> Path:
     candidates = [staging] + [p for p in staging.iterdir() if p.is_dir()]
-    return next((p for p in candidates if (p / "BepInEx").is_dir() or (p / "SPT").is_dir() or (p / "user").is_dir()), staging)
+    return next(
+        (
+            p for p in candidates
+            if (p / "BepInEx").is_dir()
+            or (p / "SPT").is_dir()
+            or (p / "user").is_dir()
+            or (p / "SPT_Runtime" / "user").is_dir()
+        ),
+        staging,
+    )
 
 
 def install_fika_component(
@@ -249,6 +269,16 @@ def install_fika_component(
         info = inspect_fika_archive(pack)
         kind = component if component != "auto" else info.kind
 
+        if kind == "manager":
+            for exe in base.rglob("*.exe"):
+                if "headlessmanager" in exe.name.lower():
+                    target = root / exe.name
+                    backup_file(target)
+                    shutil.copy2(exe, target)
+                    changed.append(target)
+                    log(f"已安装 Fika 工具：{exe.name} → {root}", "ok")
+            return changed
+
         if kind in ("plug", "headless", "combined", "unknown"):
             src = base / "BepInEx"
             if src.is_dir():
@@ -260,6 +290,11 @@ def install_fika_component(
                 if src.is_dir():
                     changed.extend(merge_tree(src, root / folder_name))
                     log(f"已安装 {info.label} 的 {folder_name} → {root / folder_name}", "ok")
+            # 官方 Fika Server 3.0.0 使用 SPT_Runtime/user/mods/fika-server
+            runtime_user = base / "SPT_Runtime" / "user"
+            if runtime_user.is_dir():
+                changed.extend(merge_tree(runtime_user, root / "SPT_Runtime" / "user"))
+                log(f"已安装 {info.label} 的 SPT_Runtime\\user → {root / 'SPT_Runtime' / 'user'}", "ok")
         for exe in base.glob("*.exe"):
             target = root / exe.name
             backup_file(target)

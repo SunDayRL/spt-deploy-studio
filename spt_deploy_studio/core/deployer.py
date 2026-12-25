@@ -301,7 +301,11 @@ class Deployer:
         # 校验服务端组件 fika-server 是否就位
         if fika_required and cfg.mode != Mode.FIKA_CLIENT:
             server_mods = [
-                p for p in (root / "SPT" / "user" / "mods" / "fika-server", root / "user" / "mods" / "fika-server")
+                p for p in (
+                    root / "SPT" / "user" / "mods" / "fika-server",
+                    root / "user" / "mods" / "fika-server",
+                    root / "SPT_Runtime" / "user" / "mods" / "fika-server",
+                )
                 if p.is_dir()
             ]
             if not server_mods:
@@ -415,6 +419,14 @@ class Deployer:
                 self._log,
                 component="headless",
                 on_progress=lambda pct, label: self.cb.progress(45 + pct * 0.45, label),
+                cancel_check=self.cb.cancel_check,
+            )
+        if cfg.fika_manager:
+            install_fika_component(
+                cfg.fika_manager,
+                headless_dir or root,
+                self._log,
+                component="manager",
                 cancel_check=self.cb.cancel_check,
             )
 

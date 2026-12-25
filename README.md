@@ -6,6 +6,7 @@
 - **局域网版 Fika · 服务端 + Headless（PC A）**：按用户实践的三包模型提供三个独立选择：① **Fika Plugin**（客户端插件 zip → `BepInEx`）、② **Fika Server**（服务端 Mod zip → `SPT/user/mods`）、③ **Fika Headless**（无头插件 zip → **只装到无头副本**，不污染日常客户端）；自动校验 Plugin 与 Server 版本是否对应，自动写入局域网 IP 与 Headless 配置（`http.json`、`server.json`；若 `fika.jsonc` 尚未生成则按官方默认模板预生成，含 `forceIp`/`amount`/`generate`/`aliases`；已存在的 `Start_headless_*.ps1` 与 `HeadlessConfig.json` 也会自动改写/就位，启用无头副本的 `Fika.Headless.dll`、生成 `Start_Headless.bat`），放行防火墙 6969 端口；无头副本用 NTFS 硬链接创建，几乎不占额外空间。
   - **自动首启服务端（默认开启）**：`HeadlessConfig.json` 与 `Start_headless_*.ps1` 由 Fika 服务端首次启动 `SPT.Server.exe` 时生成（含服务端生成的档案 UID）。部署阶段会自动首启一次 `SPT.Server.exe`，等待这两个文件生成后写入局域网 IP 并干净关闭服务端进程树；若首启失败（如缺少 .NET 10 或超时），会明确提示手动启动一次服务端后再到「环境检测与工具 → 应用 IP 配置」补齐。
 - **局域网版 Fika · 客户端部署（PC B）**：解压客户端（可选附带启动器），把启动器后端地址指向远端服务器局域网 IP，不启用 Headless；只需提供 **Fika Plugin** 包（可识别版本提示与 PC A 保持一致），部署后若未检测到 `Fika.Core.dll` 会给出明确警告。
+- **官方 Fika 包一键下载（本地优先）**：每个 Fika 字段旁都有「下载」按钮，另有「一键下载官方匹配组件」；按当前客户端 build 匹配官方 GitHub Release（如 48982 → Fika Plugin 3.0.0 / Server 3.0.0 / Headless 2.0.0 / Headless Manager 1.5.1），下载后校验 SHA256、包类型与 Plugin↔Server 版本一致性，缓存复用；本地已下载的 zip 始终可手动选择。
 - **旧版合并包 / 修复 DLL 兼容**：核心层仍兼容单一 Fika 合并包与官方 `Fika-Installer.exe`；可选替换 `Fika.Core.dll` 修复补丁（自动备份原文件）。
 - **环境检测与工具**：逐项检测 7-Zip / .NET 10 / ASP.NET Core 10，缺失项可直接打开官方下载页；列出本机 IPv4 并可一键填入/复制；「我是服务端 PC A / 我是客户端 PC B」明确区分 IP 含义，可对已部署目录只重新应用 IP 配置而无需重新解压。
 - **版本自动识别**：侧边栏根据所选客户端/服务端/Fika 压缩包名，以及已部署目录中的 `EscapeFromTarkov.exe` / `SPT.Server.exe` / `Fika.Core.dll` PE 版本资源与 SPT 配置，动态显示 EFT / SPT / Fika 版本与 build 号。
@@ -27,6 +28,7 @@ spt-deploy-studio/
 │   │   ├── archive.py       # 7-Zip / zip / py7zr 解压
 │   │   ├── config_patch.py  # JSON / JSONC 配置修改、备份、防火墙
 │   │   ├── deployer.py      # 部署流程编排
+│   │   ├── downloads.py     # 官方 Fika Release 清单 / SHA256 下载校验
 │   │   ├── environment.py   # 环境检测
 │   │   ├── fika_packages.py # Fika 三分包识别 / 版本校验 / 定向安装
 │   │   ├── modlist.py       # Mod 清单扫描 / 比对 / JSON 与文本导出
