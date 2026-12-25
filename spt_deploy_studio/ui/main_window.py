@@ -370,7 +370,7 @@ class DownloadDialog(QDialog):
 
         intro = QLabel(
             "数据源：https://github.com/project-fika 官方 Release（SHA256 校验）。\n"
-            "版本目录缓存 30 分钟，可点「刷新目录」重新查询。\n"
+            "目录本地缓存 6 小时；GitHub API 限流时自动改用官方 Release 页面解析，可点「刷新目录」重新查询。\n"
             + (f"当前识别版本：{identity_text}\n" if identity_text else "当前未识别游戏版本，请手动选择与你游戏匹配的分组：\n")
             + "若列表中没有与你 SPT/EFT 匹配的版本，请点「取消」并自行选择本地压缩包。"
         )

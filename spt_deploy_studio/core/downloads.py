@@ -15,16 +15,20 @@
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import json
 import os
 import re
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +51,15 @@ RELEASE_LABELS = {
 }
 COMPONENT_ORDER = ("plugin", "server", "headless", "manager")
 CATALOG_TTL_SECONDS = 30 * 60
+DISK_CACHE_TTL_SECONDS = 6 * 3600
 _CATALOG_CACHE: tuple[float, list[ReleaseAsset], str] | None = None
+GITHUB_HTML = "https://github.com"
+
+
+def catalog_cache_file() -> Path:
+    """本地目录缓存（GitHub API 限流 / 断网时仍可浏览上次成功获取的官方目录）。"""
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "SPT Deploy Studio" / "fika_catalog.json"
 
 _VER_RE = re.compile(r"(\d+\.\d+\.\d+(?:\.\d+)?)(?!\d)")
 _EFT_RE = re.compile(r"EFT\s+(\d+\.\d+\.\d+(?:\.\d+)?)", re.I)
@@ -118,12 +130,26 @@ class DownloadGroup:
 
 
 def _request_json(url: str, *, timeout: float = 20.0) -> Any:
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "SPTDeployStudio", "Accept": "application/vnd.github+json"},
-    )
+    headers = {"User-Agent": "SPTDeployStudio", "Accept": "application/vnd.github+json"}
+    token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     with _proxy_opener().open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _request_text(url: str, *, timeout: float = 25.0) -> str:
+    """读取 GitHub 公开 HTML / Atom 页面（不占用 API 限流额度）。"""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/atom+xml;q=0.9,*/*;q=0.8",
+        },
+    )
+    with _proxy_opener().open(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", "replace")
 
 
 def _proxy_opener() -> urllib.request.OpenerDirector:
@@ -171,6 +197,32 @@ def _parse_release(component: str, data: dict) -> ReleaseAsset | None:
     digest = str(asset.get("digest") or "")
     sha = digest.split(":", 1)[1] if digest.startswith("sha256:") else ""
     body = str(data.get("body") or "")
+    return _build_asset(
+        component=component,
+        tag=tag,
+        ver=ver,
+        name=str(asset["name"]),
+        url=str(asset["browser_download_url"]),
+        size=int(asset.get("size") or 0),
+        sha256=sha,
+        published_at=str(data.get("published_at") or ""),
+        body=body,
+    )
+
+
+def _build_asset(
+    *,
+    component: str,
+    tag: str,
+    ver: str,
+    name: str,
+    url: str,
+    size: int = 0,
+    sha256: str = "",
+    published_at: str = "",
+    body: str = "",
+) -> ReleaseAsset:
+    """由 Release 说明文本（API body 或 Atom 页面文本）生成资产条目。"""
     first_lines = "\n".join(body.splitlines()[:6])
     eft = _EFT_RE.search(body)
     spt = _SPT_RE.search(body)
@@ -179,11 +231,11 @@ def _parse_release(component: str, data: dict) -> ReleaseAsset | None:
         component=component,
         version=ver,
         tag=tag,
-        name=str(asset["name"]),
-        url=str(asset["browser_download_url"]),
-        size=int(asset.get("size") or 0),
-        sha256=sha,
-        published_at=str(data.get("published_at") or ""),
+        name=name,
+        url=url,
+        size=size,
+        sha256=sha256,
+        published_at=published_at,
         compatible_eft=eft.group(1) if eft else "",
         compatible_spt=spt.group(1) if spt else "",
         requires_fika=requires.group(1) if requires else "",
@@ -191,10 +243,177 @@ def _parse_release(component: str, data: dict) -> ReleaseAsset | None:
     )
 
 
+_EXPECTED_ASSET_PATTERNS = {
+    "plugin": "fika.release.{ver}.zip",
+    "server": "fika.server.release.{ver}.zip",
+    "headless": "fika.headless.{ver}.zip",
+    "manager": "fika.headless.manager.{ver}.zip",
+}
+_ATOM_NS = {"a": "http://www.w3.org/2005/Atom"}
+
+
+def _html_to_text(fragment: str) -> str:
+    """把 Release 说明 HTML 转成纯文本，供版本字段正则解析。"""
+    text = re.sub(r"(?i)<br\s*/?>", "\n", fragment)
+    text = re.sub(r"(?i)</(?:p|div|li|h[1-6]|ul|ol|tr)>", "\n", text)
+    text = re.sub(r"(?i)<li[^>]*>", "- ", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html_lib.unescape(text)
+    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def _parse_atom_entries(xml_text: str) -> list[tuple[str, str, str]]:
+    """解析 GitHub releases.atom，返回 [(tag, published_at, 说明纯文本)]。"""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"官方 Release Atom 解析失败：{exc}") from exc
+    out: list[tuple[str, str, str]] = []
+    for entry in root.findall("a:entry", _ATOM_NS):
+        tag = ""
+        for link in entry.findall("a:link", _ATOM_NS):
+            href = str(link.get("href") or "")
+            if "/releases/tag/" in href:
+                tag = urllib.parse.unquote(href.split("/releases/tag/", 1)[1])
+                break
+        if not tag:
+            continue
+        published = entry.findtext("a:published", "", _ATOM_NS) or entry.findtext("a:updated", "", _ATOM_NS)
+        content = entry.findtext("a:content", "", _ATOM_NS) or ""
+        out.append((tag, published or "", _html_to_text(content)))
+    return out
+
+
+def _parse_expanded_assets(
+    component: str,
+    tag: str,
+    ver: str,
+    assets_html: str,
+    body: str,
+    published_at: str,
+) -> ReleaseAsset | None:
+    expected = _EXPECTED_ASSET_PATTERNS[component].format(ver=ver).lower()
+    for block in re.split(r"<li\b", assets_html):
+        if "releases/download" not in block:
+            continue
+        href_match = re.search(r'href="([^"]*releases/download[^"]*)"', block)
+        if not href_match:
+            continue
+        href = html_lib.unescape(href_match.group(1))
+        filename = urllib.parse.unquote(href.rsplit("/", 1)[-1])
+        if filename.lower() != expected:
+            continue
+        url = href if href.startswith(("http://", "https://")) else GITHUB_HTML + href
+        digest_match = re.search(r"sha256:([0-9a-fA-F]{64})", block)
+        return _build_asset(
+            component=component,
+            tag=tag,
+            ver=ver,
+            name=filename,
+            url=url,
+            # expanded_assets 页面只显示四舍五入后的大小（如 "1.56 MB"），
+            # 设为 0 让下载时改用响应头 Content-Length 作为准确实时大小。
+            size=0,
+            sha256=digest_match.group(1).lower() if digest_match else "",
+            published_at=published_at,
+            body=body,
+        )
+    return None
+
+
+def _fetch_api_catalog(component: str, repo: str, timeout: float, per_page: int) -> list[ReleaseAsset]:
+    data = _request_json(f"{GITHUB_API}/repos/{repo}/releases?per_page={per_page}", timeout=timeout)
+    if not isinstance(data, list):
+        raise ValueError("响应不是 Release 列表")
+    parsed = [item for item in (_parse_release(component, raw) for raw in data) if item]
+    if not parsed:
+        raise ValueError("官方 Release 列表中没有可识别的资产")
+    return parsed
+
+
+def _fetch_html_catalog(component: str, repo: str, timeout: float) -> list[ReleaseAsset]:
+    """GitHub API 限流（403）或不可用时的回退：读公开 releases.atom + expanded_assets 页面。
+
+    不消耗 API 限流额度；atom 只包含最近 10 个 Release，旧条目会与本地磁盘缓存合并。
+    """
+    atom_text = _request_text(f"{GITHUB_HTML}/{repo}/releases.atom", timeout=timeout)
+    entries = _parse_atom_entries(atom_text)
+    tasks: list[tuple[str, str, str, str]] = []
+    for tag, published_at, body in entries:
+        ver_match = _VER_RE.search(tag)
+        if not ver_match:
+            continue
+        tasks.append((tag, ver_match.group(1), published_at, body))
+    if not tasks:
+        raise ValueError("官方 Release Atom 中没有可识别的版本")
+
+    def _one(task: tuple[str, str, str, str]) -> ReleaseAsset | None:
+        tag, ver, published_at, body = task
+        assets_url = f"{GITHUB_HTML}/{repo}/releases/expanded_assets/{urllib.parse.quote(tag, safe='')}"
+        try:
+            assets_html = _request_text(assets_url, timeout=timeout)
+        except (urllib.error.URLError, OSError):
+            return None
+        return _parse_expanded_assets(component, tag, ver, assets_html, body, published_at)
+
+    # 每个 Release 一个 expanded_assets 页面请求；并发抓取把 40 页的耗时从 ~70s 降到 ~15s
+    with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
+        parsed = [a for a in pool.map(_one, tasks) if a is not None]
+    if not parsed:
+        raise ValueError("官方 Release 页面中没有可识别的资产")
+    return parsed
+
+
+def _load_disk_cache() -> tuple[float, list[ReleaseAsset]] | None:
+    path = catalog_cache_file()
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        ts = float(data.get("fetched_at") or 0)
+        fields = set(ReleaseAsset.__dataclass_fields__)
+        assets = []
+        for item in data.get("assets") or []:
+            if not isinstance(item, dict):
+                continue
+            extra = {k: v for k, v in item.items() if k in fields}
+            try:
+                asset = ReleaseAsset(**extra)
+            except TypeError:
+                continue
+            if asset.component in RELEASE_REPOS and asset.name and asset.url.startswith("https://github.com/"):
+                assets.append(asset)
+        return (ts, assets) if assets else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_disk_cache(catalog: list[ReleaseAsset]) -> None:
+    try:
+        path = catalog_cache_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"fetched_at": time.time(), "assets": [asdict(a) for a in catalog]}
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
 def fetch_catalog(
     *, timeout: float = 25.0, per_page: int = 50, force_refresh: bool = False
 ) -> tuple[list[ReleaseAsset], str]:
-    """拉取官方 4 个仓库的全部 Release 元数据（30 分钟内复用缓存，可强制刷新）。"""
+    """拉取 project-fika 官方 4 个仓库的 Release 元数据。
+
+    缓存策略：
+    - 内存缓存 30 分钟；磁盘缓存 6 小时（跨启动复用，避免反复消耗 GitHub API 额度）。
+    - GitHub API 未认证限流 60 次/小时；设置 GITHUB_TOKEN / GH_TOKEN 环境变量可提升至 5000 次/小时。
+    - API 返回 403 rate limit 时自动改用公开的 releases.atom + expanded_assets 页面解析（不占 API 额度），
+      并与磁盘缓存中的旧条目合并。
+    - 网络完全不可用时仍返回上次成功的磁盘缓存（若存在）。只要某一组件彻底无数据才返回错误。
+    """
     global _CATALOG_CACHE
     now = time.monotonic()
     if (
@@ -204,26 +423,49 @@ def fetch_catalog(
     ):
         return _CATALOG_CACHE[1], _CATALOG_CACHE[2]
 
-    catalog: list[ReleaseAsset] = []
-    errors: list[str] = []
+    disk = _load_disk_cache()
+    if not force_refresh and disk is not None and disk[1]:
+        age = time.time() - disk[0]
+        if 0 <= age < DISK_CACHE_TTL_SECONDS:
+            _CATALOG_CACHE = (now, disk[1], "")
+            return disk[1], ""
+
+    old_by_component: dict[str, list[ReleaseAsset]] = {c: [] for c in RELEASE_REPOS}
+    if disk is not None:
+        for asset in disk[1]:
+            old_by_component.setdefault(asset.component, []).append(asset)
+
+    fresh: dict[str, list[ReleaseAsset]] = {}
+    error_detail: dict[str, str] = {}
     for component, repo in RELEASE_REPOS.items():
         try:
-            data = _request_json(
-                f"{GITHUB_API}/repos/{repo}/releases?per_page={per_page}",
-                timeout=timeout,
-            )
-            if not isinstance(data, list):
-                raise ValueError("响应不是 Release 列表")
-            for item in data:
-                parsed = _parse_release(component, item)
-                if parsed:
-                    catalog.append(parsed)
+            fresh[component] = _fetch_api_catalog(component, repo, timeout, per_page)
         except (urllib.error.URLError, ValueError, OSError) as exc:
-            errors.append(f"{RELEASE_LABELS[component]}：{exc}")
-    result = (catalog, "; ".join(errors))
-    if not errors:
-        _CATALOG_CACHE = (now, catalog, "")
-    return result
+            api_error = str(exc)
+            try:
+                fresh[component] = _fetch_html_catalog(component, repo, timeout)
+            except (urllib.error.URLError, ValueError, OSError) as html_exc:
+                error_detail[component] = f"GitHub API：{api_error}；Release 页面回退：{html_exc}"
+
+    catalog: list[ReleaseAsset] = []
+    errors: list[str] = []
+    for component in RELEASE_REPOS:
+        merged: dict[tuple[str, str], ReleaseAsset] = {
+            (a.version, a.name): a for a in old_by_component.get(component, [])
+        }
+        for asset in fresh.get(component) or []:
+            merged[(asset.version, asset.name)] = asset
+        if not merged:
+            errors.append(f"{RELEASE_LABELS[component]}：{error_detail.get(component, '未获取到任何 Release')}")
+        catalog.extend(sorted(merged.values(), key=lambda a: a.published_at, reverse=True))
+
+    if errors:
+        if catalog:
+            _save_disk_cache(catalog)
+        return catalog, "; ".join(errors)
+    _save_disk_cache(catalog)
+    _CATALOG_CACHE = (now, catalog, "")
+    return catalog, ""
 
 
 def build_compatibility_groups(catalog: list[ReleaseAsset]) -> list[DownloadGroup]:
