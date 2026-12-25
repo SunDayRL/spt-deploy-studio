@@ -3,9 +3,9 @@
 面向 **SPT / SPTushonka 5.0.0（EFT 1.3.5.1-48982）** 的现代化 PyQt6 桌面部署工具，支持：
 
 - **单机离线版一键部署**：选择客户端压缩包 + SPT 服务端压缩包 + 基础目录，自动在其下按客户端压缩包文件名建立版本子目录（如 `C:\EFT\1.3.5.1.48982`），解压、规范化目录、校验环境并生成启动说明；可选启用「单机版 Fika 配置 / 本地 Headless」（后端保持 `127.0.0.1`）。
-- **局域网版 Fika · 服务端 + Headless（PC A）**：自动写入局域网 IP 与 Headless 全部配置（`http.json`、`server.json`、`fika.jsonc` 的 `forceIp`/`amount`/`generate`/`aliases`、`Start_headless_*.ps1`、`HeadlessConfig.json`、无头副本启用 `Fika.Headless.dll`、生成 `Start_Headless.bat`），放行防火墙 6969 端口；无头副本用 NTFS 硬链接创建，几乎不占额外空间。
-- **局域网版 Fika · 客户端部署（PC B）**：解压客户端（可选附带启动器），把启动器后端地址指向远端服务器局域网 IP，不启用 Headless；**Fika 客户端插件为联机必需**（可填 Fika 模组包自动合并，或留空后自行运行官方 `Fika-Installer.exe`），部署后若未检测到 `Fika.Core.dll` 会给出明确警告。
-- **Fika 模组包 / 修复 DLL 自动装配**：支持把社区 Fika 3.0 包解压合并到 `BepInEx` 与 `SPT`，并安全替换 `Fika.Core.dll`（自动备份原文件）。
+- **局域网版 Fika · 服务端 + Headless（PC A）**：按用户实践的三包模型提供三个独立选择：① **Fika Plug**（客户端插件 zip → `BepInEx`）、② **Fika Server**（服务端 Mod zip → `SPT/user/mods`）、③ **Fika Headless**（无头插件 zip → **只装到无头副本**，不污染日常客户端）；自动校验 Plug 与 Server 版本是否对应，自动写入局域网 IP 与 Headless 全部配置（`http.json`、`server.json`、`fika.jsonc` 的 `forceIp`/`amount`/`generate`/`aliases`、`Start_headless_*.ps1`、`HeadlessConfig.json`、启用 `Fika.Headless.dll`、生成 `Start_Headless.bat`），放行防火墙 6969 端口；无头副本用 NTFS 硬链接创建，几乎不占额外空间。
+- **局域网版 Fika · 客户端部署（PC B）**：解压客户端（可选附带启动器），把启动器后端地址指向远端服务器局域网 IP，不启用 Headless；只需提供 **Fika Plug** 包（可识别版本提示与 PC A 保持一致），部署后若未检测到 `Fika.Core.dll` 会给出明确警告。
+- **旧版合并包 / 修复 DLL 兼容**：核心层仍兼容单一 Fika 合并包与官方 `Fika-Installer.exe`；可选替换 `Fika.Core.dll` 修复补丁（自动备份原文件）。
 - **环境检测与工具**：逐项检测 7-Zip / .NET 10 / ASP.NET Core 10，缺失项可直接打开官方下载页；列出本机 IPv4 并可一键填入/复制；「我是服务端 PC A / 我是客户端 PC B」明确区分 IP 含义，可对已部署目录只重新应用 IP 配置而无需重新解压。
 - **版本自动识别**：侧边栏根据所选客户端/服务端/Fika 压缩包名，以及已部署目录中的 `EscapeFromTarkov.exe` / `SPT.Server.exe` / `Fika.Core.dll` PE 版本资源与 SPT 配置，动态显示 EFT / SPT / Fika 版本与 build 号。
 - **Mod 清单（不自动下载）**：扫描已部署目录中的客户端 Mod（`BepInEx\plugins`）与服务端 Mod（`SPT\user\mods`），可把已安装列表一键设为「我的常用 Mod 清单」，手动增删改条目，换版本后逐项核对已安装 / 未安装 / 部分缺失 / 版本不一致，并可导入导出 JSON 清单与逐项勾选的 TXT/Markdown 清单。清单默认保存在 `%LOCALAPPDATA%\SPT Deploy Studio\mod_list.json`，绝不会自动下载或安装任何第三方 Mod。
@@ -27,6 +27,7 @@ spt-deploy-studio/
 │   │   ├── config_patch.py  # JSON / JSONC 配置修改、备份、防火墙
 │   │   ├── deployer.py      # 部署流程编排
 │   │   ├── environment.py   # 环境检测
+│   │   ├── fika_packages.py # Fika 三分包识别 / 版本校验 / 定向安装
 │   │   ├── modlist.py       # Mod 清单扫描 / 比对 / JSON 与文本导出
 │   │   ├── paths.py         # 版本子目录解析
 │   │   ├── version_detect.py# EFT / SPT / Fika 版本识别

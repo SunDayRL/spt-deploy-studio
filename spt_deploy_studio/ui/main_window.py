@@ -50,6 +50,7 @@ from spt_deploy_studio.constants import (
 )
 from spt_deploy_studio.core.deployer import DeployCallbacks, DeployResult, Deployer
 from spt_deploy_studio.core.environment import environment_summary
+from spt_deploy_studio.core.fika_packages import check_pair_compatibility, inspect_fika_archive
 from spt_deploy_studio.core.modlist import (
     SIDE_LABELS,
     SIDE_ORDER,
@@ -118,6 +119,8 @@ class MainWindow(QMainWindow):
         self.mod_manifest_path = self._default_mod_manifest_path()
         self.mod_manifest_dirty = False
         self._manifest_load_failed = False
+        self._fika_pair_labels: list[QLabel] = []
+        self._fika_role_labels: list[QLabel] = []
 
         self._build_ui()
         self._connect_signals()
@@ -231,32 +234,38 @@ class MainWindow(QMainWindow):
     def _update_sidebar_versions(self) -> None:
         idx = self.pages.currentIndex()
         fika_enabled: bool | None = None
+        plug = server = None
         if idx == 0:
             fika_enabled = self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked()
             client, server = self.c_standalone.value(), self.s_standalone.value()
-            fika = self.fika_standalone.value() if fika_enabled else None
+            plug = self.fika_standalone.value() if fika_enabled else None
+            fika_server = self.server_standalone.value() if fika_enabled else None
             base = self.t_standalone.value()
         elif idx == 1 and self.fika_subpages.currentIndex() == 0:
-            client, server, fika = self.c_host.value(), self.s_host.value(), self.fika_host.value()
+            client, server, plug = self.c_host.value(), self.s_host.value(), self.fika_host.value()
+            fika_server = self.server_host.value()
             base = self.t_host.value()
             fika_enabled = True
         elif idx == 1:
-            client, server, fika = self.c_client.value(), self.s_client.value(), self.fika_client.value()
+            client, server, plug = self.c_client.value(), self.s_client.value(), self.fika_client.value()
+            fika_server = None
             base = self.t_client.value()
             fika_enabled = True
         elif idx == 2:
-            client = server = fika = None
+            client = server = plug = fika_server = None
             base = self.mod_dir.value()
             fika_enabled = None
         else:
-            client, server, fika, base = None, None, None, self.reconf_target.value()
+            client = server = plug = fika_server = None
+            base = self.reconf_target.value()
 
         deployed = resolve_target_dir(base, client) if base and client else (base or None)
         deployed_info = detect_from_deployment(deployed)
+        primary_fika = plug or fika_server
         info = merge_versions(
             detect_from_filename(client, kind="client"),
             detect_from_filename(server, kind="server"),
-            detect_from_filename(fika, kind="fika"),
+            detect_from_filename(primary_fika, kind="fika"),
             deployed_info,
         )
         # Fika 版本只认当前页显式选择的 Fika 包，避免从客户端/服务端文件名或旧部署目录误抓
@@ -265,8 +274,38 @@ class MainWindow(QMainWindow):
         elif fika_enabled is False:
             info.fika = ""
         else:
-            info.fika = detect_from_filename(fika, kind="fika").fika
+            info.fika = ""
+            for candidate in (plug, fika_server):
+                if candidate:
+                    found = inspect_fika_archive(candidate).version
+                    if found:
+                        info.fika = found
+                        break
         self.sidebar.set_version_info(info, fika_enabled=fika_enabled)
+        self._update_fika_hints(plug, fika_server)
+
+    def _update_fika_hints(self, plug=None, server=None) -> None:
+        if plug and server:
+            ok, detail = check_pair_compatibility(plug, server)
+            text = ("✓ " if ok else "⚠ ") + detail
+            obj = "badgeOk" if ok else "badgeWarn"
+        elif plug:
+            info = inspect_fika_archive(plug)
+            text = f"✓ 已识别 {info.label}" + (f" · 版本 {info.version}" if info.version else "")
+            obj = "badgeOk" if info.kind in ("plug", "combined") else "badgeWarn"
+        else:
+            text = ""
+            obj = "hint"
+        for label in self._fika_pair_labels:
+            label.setText(text)
+            label.setObjectName(obj)
+            label.style().unpolish(label)
+            label.style().polish(label)
+        for label in self._fika_role_labels:
+            label.setText(text)
+            label.setObjectName(obj)
+            label.style().unpolish(label)
+            label.style().polish(label)
 
     def _make_page(self, title: str, desc: str) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget()
@@ -365,11 +404,26 @@ class MainWindow(QMainWindow):
             ("local_headless_standalone", "准备本地 Headless（官方支持有限，建议 64GB 内存）", False),
         ])
         self.fika_standalone = FieldCard(
-            "Fika 模组包 / Fika-Installer.exe（单机版）",
-            "可填 Fika 3.0 模组包或官方安装器；本地 Headless 需要含 Fika.Headless.dll",
+            "Fika Plug · 客户端插件 zip（单机版）",
+            "含 BepInEx\\plugins\\...\\Fika.Core.dll → 合并到游戏根 BepInEx",
             file_filter=FIKA_FILTER,
             required=False,
         )
+        self.server_standalone = FieldCard(
+            "Fika Server · 服务端 Mod zip（单机版）",
+            "含 user\\mods\\fika-server → 合并到游戏根；必须与 Plug 版本对应",
+            file_filter=FIKA_FILTER,
+            required=False,
+        )
+        self.headless_standalone = FieldCard(
+            "Fika Headless · 无头插件 zip（可选）",
+            "含 Fika.Headless.dll → 仅装到无头副本，不会污染日常客户端",
+            file_filter=FIKA_FILTER,
+            required=False,
+        )
+        self.pair_standalone = QLabel("选择 Plug 与 Server 后自动校验版本对应")
+        self.pair_standalone.setObjectName("hint")
+        self._fika_pair_labels.append(self.pair_standalone)
         self.fix_standalone = FieldCard(
             "Fika.Core.dll 修复补丁（单机版）",
             "可选；自动备份并替换 BepInEx\\plugins\\fika\\Fika.Core.dll",
@@ -378,6 +432,9 @@ class MainWindow(QMainWindow):
         )
         lay.addWidget(self.opt_fika_standalone)
         lay.addWidget(self.fika_standalone)
+        lay.addWidget(self.server_standalone)
+        lay.addWidget(self.headless_standalone)
+        lay.addWidget(self.pair_standalone)
         lay.addWidget(self.fix_standalone)
         lay.addStretch(1)
         self.pages.addWidget(p)
@@ -444,13 +501,28 @@ class MainWindow(QMainWindow):
         ip_row.addWidget(self.ip_hint, 1)
         lay.addWidget(ip_card)
 
-        self._section(lay, "Fika 服务端组件（联机必需；留空则按官方 Fika-Installer 引导）")
+        self._section(lay, "Fika 三分包（PC A：Plug + Server 必装；Headless 按需）")
         self.fika_host = FieldCard(
-            "Fika 模组包 / Fika-Installer.exe",
-            "可填社区 Fika 3.0 压缩包（自动合并 BepInEx 与 SPT），或官方 Fika-Installer.exe（自动复制到根目录）",
+            "① Fika Plug · 客户端插件 zip（联机必需）",
+            "Fika-Plugin 的 zip（含 BepInEx\\plugins\\...\\Fika.Core.dll）→ 合并到游戏根 BepInEx",
             file_filter=FIKA_FILTER,
             required=False,
         )
+        self.server_host = FieldCard(
+            "② Fika Server · 服务端 Mod zip（联机必需）",
+            "Fika-Server 的 zip（含 user\\mods\\fika-server 或 SPT\\user\\mods\\fika-server）→ 合并到服务端",
+            file_filter=FIKA_FILTER,
+            required=False,
+        )
+        self.headless_host = FieldCard(
+            "③ Fika Headless · 无头插件 zip（部署 Headless 时必装）",
+            "Fika-Headless 的 zip（含 Fika.Headless.dll，可附 FikaHeadlessManager.exe）→ 只装到无头副本",
+            file_filter=FIKA_FILTER,
+            required=False,
+        )
+        self.pair_host = QLabel("Plug 与 Server 必须为同一 Fika 版本；选择后自动校验")
+        self.pair_host.setObjectName("hint")
+        self._fika_pair_labels.append(self.pair_host)
         self.fix_host = FieldCard(
             "Fika.Core.dll 修复补丁（可选）",
             "如 48982 的 Fix1.3 单文件补丁；自动备份并替换 BepInEx\\plugins\\fika\\Fika.Core.dll",
@@ -458,6 +530,9 @@ class MainWindow(QMainWindow):
             required=False,
         )
         lay.addWidget(self.fika_host)
+        lay.addWidget(self.server_host)
+        lay.addWidget(self.headless_host)
+        lay.addWidget(self.pair_host)
         lay.addWidget(self.fix_host)
         self.opt_host = self._options_card([
             ("headless_host", "自动完成 Headless 配置", True),
@@ -528,15 +603,19 @@ class MainWindow(QMainWindow):
         r_row.addWidget(r_hint, 1)
         lay.addWidget(remote_card)
 
-        self._section(lay, "Fika 客户端组件（联机必需 · 与服务端同版本）")
+        self._section(lay, "Fika 客户端组件（联机必需 · 与 PC A 同版本）")
         self.fika_client = FieldCard(
-            "Fika 模组包 / Fika-Installer.exe（联机必需）",
-            "客户端必须安装 Fika 插件才能加入联机战局；可填模组包自动合并，或留空后自行运行官方 Fika-Installer.exe",
+            "Fika Plug · 客户端插件 zip（联机必需）",
+            "PC B 只需装 Fika-Plugin 的 zip（含 BepInEx\\plugins\\...\\Fika.Core.dll）；无需 Server 与 Headless 包",
             file_filter=FIKA_FILTER,
             required=False,
         )
+        self.plug_client_info = QLabel("选择 Plug 后自动识别版本；必须与 PC A 的 Fika 版本一致")
+        self.plug_client_info.setObjectName("hint")
+        self._fika_role_labels.append(self.plug_client_info)
         self.fix_client = FieldCard("Fika.Core.dll 修复补丁（可选）", "必须与服务器主机使用完全相同的 DLL", file_filter=DLL_FILTER, required=False)
         lay.addWidget(self.fika_client)
+        lay.addWidget(self.plug_client_info)
         lay.addWidget(self.fix_client)
         lay.addWidget(self._info_card(
             "客户端验证",
@@ -1240,6 +1319,8 @@ class MainWindow(QMainWindow):
             self.s_standalone, self.fika_standalone,
             self.s_host, self.fika_host,
             self.s_client, self.fika_client,
+            self.server_standalone, self.headless_standalone,
+            self.server_host, self.headless_host,
         ):
             card.path_changed.connect(self._update_resolved_labels)
         for cb in (
@@ -1372,7 +1453,9 @@ class MainWindow(QMainWindow):
             cfg.overwrite = self.opt_standalone.findChild(QCheckBox, "overwrite_standalone").isChecked()
             cfg.fika_local = self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked()
             cfg.local_headless = self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone").isChecked()
-            cfg.fika_pack = self.fika_standalone.value()
+            cfg.fika_plug = self.fika_standalone.value()
+            cfg.fika_server = self.server_standalone.value()
+            cfg.fika_headless = self.headless_standalone.value()
             cfg.fika_fix_dll = self.fix_standalone.value()
         elif mode == Mode.FIKA_HOST:
             cfg.client_archive = self.c_host.value()
@@ -1380,7 +1463,9 @@ class MainWindow(QMainWindow):
             cfg.target_dir = self.t_host.value()
             cfg.lan_ip = self.ip_host.currentText().strip()
             cfg.port = self.port_host.value()
-            cfg.fika_pack = self.fika_host.value()
+            cfg.fika_plug = self.fika_host.value()
+            cfg.fika_server = self.server_host.value()
+            cfg.fika_headless = self.headless_host.value()
             cfg.fika_fix_dll = self.fix_host.value()
             cfg.headless = self.opt_host.findChild(QCheckBox, "headless_host").isChecked()
             cfg.headless_copy = self.opt_host.findChild(QCheckBox, "headless_copy_host").isChecked()
@@ -1392,7 +1477,7 @@ class MainWindow(QMainWindow):
             cfg.target_dir = self.t_client.value()
             cfg.lan_ip = self.ip_client.text().strip()
             cfg.port = self.port_client.value()
-            cfg.fika_pack = self.fika_client.value()
+            cfg.fika_plug = self.fika_client.value()
             cfg.fika_fix_dll = self.fix_client.value()
         return cfg
 
@@ -1485,6 +1570,8 @@ class MainWindow(QMainWindow):
             "s_standalone": self.s_standalone.text(),
             "t_standalone": self.t_standalone.text(),
             "fika_standalone": self.fika_standalone.text(),
+            "server_standalone": self.server_standalone.text(),
+            "headless_standalone": self.headless_standalone.text(),
             "fix_standalone": self.fix_standalone.text(),
             "c_host": self.c_host.text(),
             "s_host": self.s_host.text(),
@@ -1492,6 +1579,8 @@ class MainWindow(QMainWindow):
             "ip_host": self.ip_host.currentText(),
             "port_host": self.port_host.value(),
             "fika_host": self.fika_host.text(),
+            "server_host": self.server_host.text(),
+            "headless_host": self.headless_host.text(),
             "fix_host": self.fix_host.text(),
             "alias_host": self.alias_host.text(),
             "c_client": self.c_client.text(),
@@ -1521,7 +1610,9 @@ class MainWindow(QMainWindow):
         for key in (
             "c_standalone", "s_standalone", "t_standalone",
             "fika_standalone", "fix_standalone",
+            "server_standalone", "headless_standalone",
             "c_host", "s_host", "t_host", "fika_host", "fix_host",
+            "server_host", "headless_host",
             "c_client", "s_client", "t_client", "fika_client", "fix_client",
             "reconf_target", "mod_dir",
         ):

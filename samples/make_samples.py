@@ -31,7 +31,6 @@ def main() -> None:
             "EFT/Data/demo_assets_01.pak": payload,
             "EFT/Data/demo_assets_02.pak": payload,
             "BepInEx/config/BepInEx.cfg": "[Logging]\nLogLevel = Info\n",
-            "BepInEx/plugins/fika/Fika.Core.dll": "DEMO-FIKA-CORE-3.0.0-ORIGINAL",
             "user/screenshots/readme.txt": "demo screenshots folder\n",
         },
     )
@@ -98,7 +97,30 @@ def main() -> None:
         },
     )
 
-    # 3) 模拟 Fika 3.0 模组包（测试自动合并 BepInEx / SPT）
+    # 3) 模拟 Fika 三分包（plug / server / headless，版本对应 2.2.6）
+    make_zip(
+        "Fika.Release.2.2.6-demo.zip",
+        {
+            "BepInEx/plugins/fika/Fika.Core.dll": "DEMO-FIKA-CORE-2.2.6",
+        },
+    )
+    make_zip(
+        "Fika.Server.Release.2.2.6-demo.zip",
+        {
+            "SPT/user/mods/fika-server/package.json": json.dumps(
+                {"name": "Fika", "version": "2.2.6", "guid": "Fika"}, indent=2
+            ),
+        },
+    )
+    make_zip(
+        "Fika.Headless.2.2.6-demo.zip",
+        {
+            "BepInEx/plugins/fika/Fika.Headless.dll": "DEMO-FIKA-HEADLESS-1.5.3",
+            "FikaHeadlessManager.exe": "MZ-DEMO-NOT-A-REAL-EXECUTABLE",
+        },
+    )
+
+    # 4) 旧版合并包（兼容测试）
     make_zip(
         "Fika.3.0.0-spt5.0.48982-demo.zip",
         {
@@ -109,7 +131,7 @@ def main() -> None:
         },
     )
 
-    # 4) 单独的修复 DLL 与官方安装器占位文件
+    # 5) 单独的修复 DLL 与官方安装器占位文件
     (HERE / "Fika.Core-Fix1.3-48982.dll").write_text("DEMO-FIKA-CORE-FIX1.3-PATCH", encoding="utf-8")
     (HERE / "Fika-Installer.exe").write_text("MZ-DEMO-NOT-A-REAL-EXECUTABLE", encoding="utf-8")
 

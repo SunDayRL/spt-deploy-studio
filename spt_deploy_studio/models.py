@@ -20,6 +20,11 @@ class DeployConfig:
     target_dir: Path | None = None
     lan_ip: str = ""
     port: int = 6969
+    # Fika 三分包（用户实践推荐：plug + server + headless）
+    fika_plug: Path | None = None
+    fika_server: Path | None = None
+    fika_headless: Path | None = None
+    # 旧版合并包 / Installer（保留兼容）
     fika_pack: Path | None = None
     fika_fix_dll: Path | None = None
     # 单机版 Fika 配置

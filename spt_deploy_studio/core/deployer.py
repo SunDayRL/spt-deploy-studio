@@ -25,7 +25,6 @@ from spt_deploy_studio.core.config_patch import (
     configure_headless,
     create_headless_copy,
     _find_headless_dll,
-    install_fika_pack,
     patch_client_launcher,
     patch_server_for_lan,
 )
@@ -36,6 +35,10 @@ from spt_deploy_studio.core.environment import (
     free_space_gb,
     is_ascii_path,
     is_valid_ipv4,
+)
+from spt_deploy_studio.core.fika_packages import (
+    check_pair_compatibility,
+    install_fika_component,
 )
 from spt_deploy_studio.core.paths import resolve_target_dir
 from spt_deploy_studio.core.report import write_report
@@ -262,22 +265,55 @@ class Deployer:
             self._end(idx, "skipped")
             return
         self._begin(idx)
-        assert self.config.target_dir
-        if self.config.fika_pack:
-            install_fika_pack(
-                self.config.fika_pack,
-                self.config.target_dir,
-                self._log,
-                on_progress=lambda pct, label: self.cb.progress(pct, label),
-                cancel_check=self.cb.cancel_check,
-            )
+        cfg, root = self.config, self.config.target_dir
+        assert root
+        progress = lambda pct, label: self.cb.progress(pct, label)
+        cancel = self.cb.cancel_check
+
         fika_required = self.config.mode in (Mode.FIKA_HOST, Mode.FIKA_CLIENT) or (
             self.config.mode == Mode.STANDALONE and self.config.fika_local
         )
-        if fika_required and not find_in_tree(self.config.target_dir, FIKA_CORE_DLL, max_depth=5):
+
+        # 1) 三分包模型：plug + server 必须对应；headless 留到无头副本阶段安装
+        if cfg.fika_plug or cfg.fika_server:
+            ok, detail = check_pair_compatibility(cfg.fika_plug, cfg.fika_server)
+            self._log(detail, "ok" if ok else "warn")
+            if not ok:
+                self.report.warnings.append(detail)
+            if cfg.fika_plug:
+                install_fika_component(
+                    cfg.fika_plug, root, self._log, component="plug", on_progress=progress, cancel_check=cancel
+                )
+            if cfg.fika_server:
+                install_fika_component(
+                    cfg.fika_server, root, self._log, component="server", on_progress=progress, cancel_check=cancel
+                )
+        elif cfg.fika_pack:
+            # 兼容旧版合并包或官方 Fika-Installer.exe
+            install_fika_component(
+                cfg.fika_pack, root, self._log, component="auto", on_progress=progress, cancel_check=cancel
+            )
+
+        # 校验服务端组件 fika-server 是否就位
+        if fika_required and cfg.mode != Mode.FIKA_CLIENT:
+            server_mods = [
+                p for p in (root / "SPT" / "user" / "mods" / "fika-server", root / "user" / "mods" / "fika-server")
+                if p.is_dir()
+            ]
+            if not server_mods:
+                msg = (
+                    "未检测到 Fika 服务端 Mod（SPT\\user\\mods\\fika-server）："
+                    "请提供 Fika Server 压缩包或运行官方 Fika-Installer.exe"
+                )
+                self.report.warnings.append(msg)
+                self._log(msg, "warn")
+            else:
+                self._log("已确认 Fika 服务端 Mod 就位", "ok")
+
+        if fika_required and not find_in_tree(root, FIKA_CORE_DLL, max_depth=5):
             msg = (
                 "未检测到 Fika 客户端插件 Fika.Core.dll：无法加入/创建 Fika 联机战局；"
-                "请提供 Fika 模组包，或自行运行官方 Fika-Installer.exe 安装 Fika"
+                "请提供 Fika Plug 压缩包，或自行运行官方 Fika-Installer.exe 安装 Fika"
             )
             self.report.warnings.append(msg)
             self._log(msg, "warn")
@@ -346,7 +382,8 @@ class Deployer:
 
         headless_dir: Path | None = None
         want_copy = cfg.headless_copy and not cfg.reconfigure_only and (host_headless or local_headless)
-        if want_copy and _find_headless_dll(root) is not None:
+        # 三分包模型下 headless 只装到无头副本，因此只要配置了无头就需要副本
+        if want_copy:
             dest = root.parent / (root.name + "-Headless")
             if dest.is_dir():
                 headless_dir = dest
@@ -356,7 +393,7 @@ class Deployer:
                     root,
                     dest,
                     log=self._log,
-                    on_progress=lambda pct, label: self.cb.progress(pct, label),
+                    on_progress=lambda pct, label: self.cb.progress(pct * 0.45, label),
                     cancel_check=self.cb.cancel_check,
                 )
             self.report.headless_dir = headless_dir
@@ -365,6 +402,17 @@ class Deployer:
             if existing.is_dir():
                 headless_dir = existing
                 self.report.headless_dir = existing
+
+        if cfg.fika_headless:
+            target = headless_dir or root
+            install_fika_component(
+                cfg.fika_headless,
+                target,
+                self._log,
+                component="headless",
+                on_progress=lambda pct, label: self.cb.progress(45 + pct * 0.45, label),
+                cancel_check=self.cb.cancel_check,
+            )
 
         headless_files = configure_headless(
             root,
@@ -375,13 +423,16 @@ class Deployer:
             log=self._log,
         )
         self.report.patched_files.extend(p for p in headless_files if p not in self.report.patched_files)
-        if _find_headless_dll(root) is None:
+        headless_dll_present = (headless_dir is not None and _find_headless_dll(headless_dir) is not None) or (
+            headless_dir is None and _find_headless_dll(root) is not None
+        )
+        if not headless_dll_present:
             self._log(
-                "未检测到 Fika.Headless.dll：请用官方 Fika-Installer 执行 "
-                "Advanced options → Install Fika Headless 生成无头端；其余配置已全部自动完成",
+                "未检测到 Fika.Headless.dll：请提供 Fika Headless 压缩包，或用官方 Fika-Installer 执行 "
+                "Advanced options → Install Fika Headless；其余配置已全部自动完成",
                 "warn",
             )
-            self.report.warnings.append("需通过 Fika-Installer 安装 Fika.Headless.dll 后才能启动无头端")
+            self.report.warnings.append("需提供 Fika Headless 包或通过 Fika-Installer 安装 Fika.Headless.dll 后才能启动无头端")
         self._end(idx)
 
     def _step_report(self) -> None:

@@ -521,22 +521,28 @@ def configure_headless(
                 log(f"[警告] 处理 {ps1} 失败：{exc}", "warn")
 
     # 4) Fika.Headless.dll：主客户端保持禁用，无头副本启用
-    dll = _find_headless_dll(root)
-    if dll:
-        disabled = _headless_disabled_path(dll)
-        if dll.is_file() and dll.resolve() != disabled.resolve():
+    # 三分包模型下 headless 包直接装到无头副本；合并包模型下可能先落主客户端再转移
+    root_dll = _find_headless_dll(root)
+    source_disabled: Path | None = None
+    if root_dll:
+        disabled = _headless_disabled_path(root_dll)
+        if root_dll.is_file() and root_dll.resolve() != disabled.resolve():
             backup_file(disabled)
-            dll.replace(disabled)
+            root_dll.replace(disabled)
             log(f"主客户端已禁用 {FIKA_HEADLESS_DLL}（避免日常启动进入无头模式）", "ok")
-        if headless_dir and headless_dir != root:
-            target_dll = headless_dir / FIKA_PLUGIN_DIR / FIKA_HEADLESS_DLL
-            hd_disabled = headless_dir / FIKA_PLUGIN_DIR / (FIKA_HEADLESS_DLL + ".disabled")
-            if hd_disabled.is_file():
-                _detach_if_linked(hd_disabled)
-                hd_disabled.replace(target_dll)
-            elif not target_dll.is_file() and disabled.is_file():
-                target_dll.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(disabled, target_dll)
+        source_disabled = disabled
+
+    if headless_dir and headless_dir != root:
+        target_dll = headless_dir / FIKA_PLUGIN_DIR / FIKA_HEADLESS_DLL
+        hd_disabled = headless_dir / FIKA_PLUGIN_DIR / (FIKA_HEADLESS_DLL + ".disabled")
+        if hd_disabled.is_file():
+            _detach_if_linked(hd_disabled)
+            hd_disabled.replace(target_dll)
+        elif not target_dll.is_file() and source_disabled and source_disabled.is_file():
+            target_dll.parent.mkdir(parents=True, exist_ok=True)
+            _detach_if_linked(source_disabled)
+            shutil.copy2(source_disabled, target_dll)
+        if target_dll.is_file():
             log(f"无头副本已启用 {FIKA_HEADLESS_DLL}：{headless_dir}", "ok")
 
     # 5) 一键启动脚本（无头副本优先）
