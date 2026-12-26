@@ -996,7 +996,7 @@ class MainWindow(QMainWindow):
             ARTICLE_INSTALL_URL,
             "查看 48982 安装帖",
         ))
-        self._section(lay, "单机版 Fika 配置（可选 · 后端保持 127.0.0.1，与局域网版不同）")
+        self._section(lay, "单机版 Fika 配置（可选 · 本地 Headless）")
         self.opt_fika_standalone = self._options_card([
             ("fika_local_standalone", "启用单机版 Fika 配置", False),
             ("local_headless_standalone", "准备本地 Headless（官方支持有限，建议 64GB 内存）", False),
@@ -1200,9 +1200,9 @@ class MainWindow(QMainWindow):
             "这个目录本身就是无头客户端，不会再创建 ...-Headless 副本。需要同时具备 Fika.Core.dll、已启用的 Fika.Headless.dll 和 FikaHeadlessManager.exe。\n"
             "服务端主机不要再启动这个目录里的 SPT.Launcher 当日常游戏客户端；日常游玩请在另一台 PC（PC B）用独立客户端进入。"
             "只有单机同一台电脑既玩游戏又跑本地 Headless 时，才需要独立无头客户端目录（在单机页才会自动创建 ...-Headless 副本）。\n"
-            "已自动完成：http.json / fika.jsonc（forceIp、amount、generate、别名）/ "
+            "已自动完成：fika.jsonc（forceIp、amount、generate、别名）/ HeadlessConfig.json（BackendUrl）/ com.fika.core.cfg（ForceIP）/ "
             "无头客户端启用 Fika.Headless.dll / Start_Fika_Server.bat。\n"
-            "SPT 数据库文件 database\\server.json 保持官方原件（127.0.0.1）不变，SPT 5.x 会校验其哈希，不能改写。\n"
+            "以上三个 IP 全部设置为服务端 IP；http.json 与 database\\server.json 等 SPT 官方文件一概不涉及。\n"
             "若部署目录在本机且已开启「自动首启服务端」：部署阶段会自动运行一次 SPT.Server.exe 生成 HeadlessConfig.json，"
             "工具会把它复制到游戏根目录（与 FikaHeadlessManager.exe 同目录）、写入局域网 IP 并关闭服务端，同时放行本机防火墙 TCP 6969。\n"
             "若部署目录是网络共享/另一台电脑（如 \\\\192.168.0.106\\...）：本工具不会远程启动对方电脑上的任何程序；"
@@ -1247,23 +1247,15 @@ class MainWindow(QMainWindow):
         r_row = QHBoxLayout(remote_card)
         r_row.setContentsMargins(16, 12, 16, 12)
         r_row.setSpacing(12)
-        r_ip_label = QLabel("服务器局域网 IP")
-        r_ip_label.setObjectName("fieldLabel")
-        r_ip_label.setToolTip(TOOLTIP_RECONF_CLIENT)
-        self.ip_client = QLineEdit()
-        self.ip_client.setPlaceholderText("例如 192.168.1.45")
-        self.ip_client.setMinimumWidth(180)
         r_port_label = QLabel("端口")
         r_port_label.setObjectName("fieldLabel")
         self.port_client = QSpinBox()
         self.port_client.setRange(1, 65535)
         self.port_client.setValue(DEFAULT_PORT)
-        r_hint = QLabel("与 PC A 在同一路由器下，且与主机 Fika.Core.dll 版本一致")
+        r_hint = QLabel("客户端无需设置 IP，只需启动 SPT.Launcher.exe（与 PC A 同版本 Fika.Core.dll）")
         r_hint.setObjectName("hint")
         r_hint.setWordWrap(True)
         r_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        r_row.addWidget(r_ip_label)
-        r_row.addWidget(self.ip_client)
         r_row.addWidget(r_port_label)
         r_row.addWidget(self.port_client)
         r_row.addWidget(r_hint, 1)
@@ -1284,7 +1276,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.plug_client_info)
         lay.addWidget(self._info_card(
             "客户端验证",
-            "若启动器设置页 URL 仍显示 127.0.0.1，请手动改为服务器 IP。进入主菜单后，左下角应显示 FIKA 版本与 Online players 组件。",
+            "客户端无需设置 IP，只需确认 Fika.Core.dll 版本与主机一致并启动 SPT.Launcher.exe。进入主菜单后，左下角应显示 FIKA 版本与 Online players 组件。",
             ARTICLE_SPLIT_URL,
             "查看分离部署说明",
         ))
@@ -1345,8 +1337,8 @@ class MainWindow(QMainWindow):
         )
         lay.addWidget(self.download_dir_card)
 
-        self._section(lay, "本机 IP 与 IP 重配（已部署目录专用）")
-        guide = QLabel("PC A（服务端/无头）填本机 IP；PC B（客户端）填 PC A 的局域网 IP。建议路由器绑定静态 IP。")
+        self._section(lay, "服务端 IP 与 IP 重配（已部署目录专用）")
+        guide = QLabel("只需填写服务端 IP：fika.jsonc、HeadlessConfig.json、com.fika.core.cfg 里的 IP 均设为服务端 IP；客户端无需设置 IP。建议路由器绑定静态 IP。")
         guide.setObjectName("hint")
         guide.setWordWrap(True)
         lay.addWidget(guide)
@@ -1374,7 +1366,7 @@ class MainWindow(QMainWindow):
         role_row.setSpacing(10)
         self.reconf_role_group = QButtonGroup(self)
         self.reconf_role_group.setExclusive(True)
-        self.reconf_host_btn = QPushButton("我是服务端 PC A（填本机 IP）")
+        self.reconf_host_btn = QPushButton("我是服务端 PC A（填服务端 IP）")
         self.reconf_client_btn = QPushButton("我是客户端 PC B（填 PC A 的 IP）")
         self.reconf_host_btn.setToolTip(TOOLTIP_RECONF_HOST)
         self.reconf_client_btn.setToolTip(TOOLTIP_RECONF_CLIENT)
@@ -1390,7 +1382,7 @@ class MainWindow(QMainWindow):
         fix_layout.addLayout(role_row)
         row = QHBoxLayout()
         row.setSpacing(10)
-        self.reconf_ip_label = QLabel("本机 IP")
+        self.reconf_ip_label = QLabel("服务端 IP")
         self.reconf_ip_label.setObjectName("fieldLabel")
         self.reconf_ip = QLineEdit()
         self.reconf_ip.setPlaceholderText("如 192.168.1.45")
@@ -1505,7 +1497,7 @@ class MainWindow(QMainWindow):
 
     def _on_reconf_role_changed(self, _id: int) -> None:
         host = self.reconf_host_btn.isChecked()
-        self.reconf_ip_label.setText("本机 IP" if host else "PC A 的 IP")
+        self.reconf_ip_label.setText("服务端 IP")
         self.reconf_ip.setPlaceholderText("如 192.168.1.45（本机）" if host else "如 192.168.1.45（服务器主机）")
         ips = environment_summary()["local_ips"]
         if host and ips and not self.reconf_ip.text().strip():
@@ -1518,7 +1510,7 @@ class MainWindow(QMainWindow):
         clipboard = QApplication.clipboard()
         if clipboard:
             clipboard.setText(ip)
-        self.log_console.append(f"已填入并复制本机 IP：{ip}", "ok")
+        self.log_console.append(f"已填入并复制服务端 IP：{ip}", "ok")
 
     def _refresh_action_controls(self) -> None:
         """部署页显示进度/步骤；Mod 清单与环境页释放空间，不显示部署控件。"""
@@ -1652,7 +1644,6 @@ class MainWindow(QMainWindow):
                 cfg.client_archive = self.c_client.value()
                 cfg.server_archive = self.s_client.value()
             cfg.target_dir = self.t_client.value()
-            cfg.lan_ip = self.ip_client.text().strip()
             cfg.port = self.port_client.value()
             cfg.fika_plug = self.fika_client.value()
         return cfg
@@ -1941,7 +1932,6 @@ class MainWindow(QMainWindow):
             "c_client": self.c_client.text(),
             "s_client": self.s_client.text(),
             "t_client": self.t_client.text(),
-            "ip_client": self.ip_client.text(),
             "port_client": self.port_client.value(),
             "fika_client": self.fika_client.text(),
             "reconf_target": self.reconf_target.text(),
@@ -1978,7 +1968,7 @@ class MainWindow(QMainWindow):
             value = s.value(key)
             if isinstance(value, str) and hasattr(self, key):
                 getattr(self, key).set_value(value)
-        for key in ("ip_client", "reconf_ip", "alias_host"):
+        for key in ("reconf_ip", "alias_host"):
             value = s.value(key)
             if isinstance(value, str):
                 getattr(self, key).setText(value)

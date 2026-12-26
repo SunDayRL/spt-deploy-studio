@@ -11,7 +11,7 @@ from spt_deploy_studio.core.config_patch import (
     build_headless_start_script,
     configure_headless,
     load_jsonc,
-    patch_client_launcher,
+    patch_fika_core_cfg,
     patch_server_for_lan,
     strip_jsonc_comments,
 )
@@ -47,13 +47,15 @@ def test_patch_server_for_lan(tmp_path: Path) -> None:
     logs: list[str] = []
     patched = patch_server_for_lan(tmp_path, "192.168.1.45", 6969, lambda msg, level="info": logs.append(msg))
     assert len(patched) == 1
-    assert load_jsonc(http)["backendIp"] == "127.0.0.1"
+    assert load_jsonc(http)["backendIp"] == "127.0.0.1"  # SPT 官方 http.json 一概不涉及
     assert load_jsonc(http)["ip"] == "127.0.0.1"
     # SPT 5.x 会校验 database/server.json 哈希，绝不能改写它
     assert db.read_text(encoding="utf-8") == '{"backend": "https://127.0.0.1:6969"}'
     assert not db.with_name(db.name + ".spt_deploy_bak").exists()
     fika_data = load_jsonc(fika)
-    assert fika_data["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
+    assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
+    assert fika_data["server"]["SPT"]["http"]["ip"] == "192.168.1.45"
+    assert fika_data["server"]["SPT"]["http"]["backendIp"] == "192.168.1.45"
     assert fika_data["headless"]["profiles"]["amount"] == 1
     assert not (http.with_name(http.name + ".spt_deploy_bak")).exists()
     assert (fika.with_name(fika.name + ".spt_deploy_bak")).is_file()
@@ -76,13 +78,18 @@ def test_patch_server_for_lan_restores_old_modified_database_server_json(tmp_pat
     assert any("已还原" in line for line in logs)
 
 
-def test_patch_client_launcher(tmp_path: Path) -> None:
-    cfg = tmp_path / "user" / "launcher" / "config.json"
+def test_patch_fika_core_cfg_force_ip(tmp_path: Path) -> None:
+    cfg = tmp_path / "BepInEx" / "config" / "com.fika.core.cfg"
     cfg.parent.mkdir(parents=True)
-    cfg.write_text('{"backendUrl": "https://127.0.0.1:6969"}', encoding="utf-8")
-    patched = patch_client_launcher(tmp_path, "192.168.1.45", 6969, lambda _m: None)
+    cfg.write_text("[Network]\nForceIP = \nPort = 25565\n", encoding="utf-8")
+    patched = patch_fika_core_cfg(tmp_path, "192.168.1.45", lambda _m, _l="info": None)
     assert patched == [cfg]
-    assert "192.168.1.45" in cfg.read_text(encoding="utf-8")
+    assert "ForceIP = 192.168.1.45" in cfg.read_text(encoding="utf-8")
+
+    # 没有 ForceIP 项时追加到 [Network] 段
+    cfg.write_text("[Network]\nPort = 25565\n", encoding="utf-8")
+    patch_fika_core_cfg(tmp_path, "192.168.1.45", lambda _m, _l="info": None)
+    assert "ForceIP = 192.168.1.45" in cfg.read_text(encoding="utf-8")
 
 
 def test_safe_target_rejects_traversal() -> None:
@@ -155,10 +162,10 @@ def test_patch_server_for_lan_never_writes_local_ip_for_network_target(tmp_path:
 
     logs: list[str] = []
     cp.patch_server_for_lan(tmp_path, "192.168.0.101", 6969, lambda msg, level="info": logs.append(msg))
-    assert load_jsonc(http)["backendIp"] == "127.0.0.1"
+    assert load_jsonc(http)["backendIp"] == "192.168.0.101"  # http.json 一概不涉及
     fika_data = load_jsonc(fika)
-    assert fika_data["server"]["SPT"]["http"]["backendIp"] == "192.168.0.101"
-    assert fika_data["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
+    assert fika_data["server"]["SPT"]["http"]["backendIp"] == "192.168.0.106"
+    assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.0.106:6969"
 
 
 def test_build_headless_start_script_uses_relative_paths_and_full_startup_order(tmp_path: Path) -> None:

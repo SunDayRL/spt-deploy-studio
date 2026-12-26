@@ -123,7 +123,7 @@ def test_fika_host_deploy(tmp_path: Path) -> None:
     fika_cfg = target / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs" / "fika.jsonc"
     from spt_deploy_studio.core.config_patch import load_jsonc
     fika_data = load_jsonc(fika_cfg)
-    assert fika_data["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
+    assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
     assert fika_data["headless"]["profiles"]["amount"] == 1
     assert fika_data["headless"]["profiles"]["aliases"].get("uid123") == "Headless-1"
     ps1 = target / "SPT" / "user" / "mods" / "fika-server" / "assets" / "scripts" / "uid123" / "Start_headless_uid123.ps1"
@@ -157,7 +157,8 @@ def test_standalone_local_fika_headless(tmp_path: Path) -> None:
     assert report.headless_dir is not None
     fika_cfg = report.target_dir / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs" / "fika.jsonc"
     from spt_deploy_studio.core.config_patch import load_jsonc
-    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
+    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"].startswith("https://")
+    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"].endswith(":6969")
 
 
 def test_fika_client_without_pack_warns(tmp_path: Path) -> None:
@@ -190,4 +191,4 @@ def test_fika_client_deploy(tmp_path: Path) -> None:
     assert err is None
     assert report is not None
     assert report.target_dir == target
-    assert "192.168.1.45" in (target / "SPT" / "user" / "launcher" / "config.json").read_text(encoding="utf-8")
+    assert "127.0.0.1" in (target / "SPT" / "user" / "launcher" / "config.json").read_text(encoding="utf-8")  # 客户端不再设置 IP

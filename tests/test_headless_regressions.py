@@ -260,7 +260,7 @@ def test_existing_install_deploys_fika_and_real_headless_client(tmp_path: Path) 
 
     fika_cfg = root / "SPT_Runtime/user/mods/fika-server/assets/configs/fika.jsonc"
     fika_data = load_jsonc(fika_cfg)
-    assert fika_data["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
+    assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
     http_cfg = root / "SPT_Runtime/SPT_Data/Server/configs/http.json"
     assert load_jsonc(http_cfg)["backendIp"] == "127.0.0.1"
     report_text = (root / "SPT部署说明.txt").read_text(encoding="utf-8")
@@ -489,7 +489,7 @@ def test_reconfigure_only_updates_ip_with_existing_headless_dir(tmp_path: Path) 
     assert report.headless_dir == headless_dir
     assert report.headless_ready is True
     fika_cfg = root / "SPT_Runtime/user/mods/fika-server/assets/configs/fika.jsonc"
-    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6970"
+    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://192.168.2.50:6970"
     http_cfg = root / "SPT_Runtime/SPT_Data/Server/configs/http.json"
     assert load_jsonc(http_cfg)["backendIp"] == "127.0.0.1"
     # SPT 官方 http.json 完全保持原样，不改写端口与监听地址
@@ -513,7 +513,7 @@ def test_reconfigure_only_without_headless_dir_does_not_fail(tmp_path: Path) -> 
     assert result.error is None, result.error
     assert result.report is not None
     assert result.report.headless_ready is False
-    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
+    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://192.168.2.50:6969"
 
 
 def test_legacy_disabled_headless_plugin_in_existing_dir_is_enabled(tmp_path: Path) -> None:
@@ -605,7 +605,7 @@ def test_network_host_pauses_for_manual_headless_config_and_rechecks(tmp_path: P
                 json.dumps(
                     {
                         "ProfileId": "uid777",
-                        "BackendUrl": "https://127.0.0.1:6969",
+                        "BackendUrl": "https://192.168.1.45:6969",
                         "StartMinimized": False,
                     }
                 ),
@@ -632,13 +632,13 @@ def test_network_host_pauses_for_manual_headless_config_and_rechecks(tmp_path: P
     assert report.headless_dir == root
     assert report.headless_ready is True
     fika_cfg = root / "SPT_Runtime/user/mods/fika-server/assets/configs/fika.jsonc"
-    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
+    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://192.168.0.106:6969"
     assert load_jsonc(root / "SPT_Runtime/SPT_Data/Server/configs/http.json")["backendIp"] == "127.0.0.1"
     # HeadlessConfig.json 已复制到游戏根目录，与 FikaHeadlessManager.exe 同目录
     assert (root / "HeadlessConfig.json").is_file()
     expected_headless_cfg = {
         "ProfileId": "uid777",
-        "BackendUrl": "https://127.0.0.1:6969",
+        "BackendUrl": "https://192.168.0.106:6969",
         "StartMinimized": False,
     }
     assert load_jsonc(root / "HeadlessConfig.json") == expected_headless_cfg
@@ -721,7 +721,7 @@ def test_repeat_existing_install_skips_fika_components_but_still_fixes_configs(
     assert install_calls == []
     skip_logs = [msg for _level, msg in logs if "跳过重新解压/覆盖" in msg]
     assert len(skip_logs) == 4  # plug + server + headless + manager
-    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
+    assert load_jsonc(fika_cfg)["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
     assert load_jsonc(http_cfg)["backendIp"] == "127.0.0.1"
     assert second.report is not None and second.report.headless_ready is True
 

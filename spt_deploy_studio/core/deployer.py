@@ -35,7 +35,6 @@ from spt_deploy_studio.core.config_patch import (
     configure_headless,
     create_headless_copy,
     effective_backend_ip,
-    patch_client_launcher,
     patch_server_for_lan,
 )
 from spt_deploy_studio.core.environment import (
@@ -205,7 +204,7 @@ class Deployer:
         if cfg.reconfigure_only:
             if not target or not target.is_dir():
                 raise ValueError("请选择已部署的游戏目录")
-            if cfg.mode != Mode.STANDALONE and not is_valid_ipv4(cfg.lan_ip):
+            if cfg.mode == Mode.FIKA_HOST and not is_valid_ipv4(cfg.lan_ip):
                 raise ValueError("请输入有效的局域网 IPv4 地址")
             self._log(f"仅重配模式：目标目录 {target}")
             self._end(0)
@@ -274,9 +273,9 @@ class Deployer:
             else:
                 self._log(f"解压引擎：{self.sevenzip or 'Python zipfile / py7zr'}")
 
-        if cfg.mode in (Mode.FIKA_HOST, Mode.FIKA_CLIENT):
+        if cfg.mode == Mode.FIKA_HOST:
             if not is_valid_ipv4(cfg.lan_ip):
-                raise ValueError("请输入有效的局域网 IPv4 地址（如 192.168.1.45）")
+                raise ValueError("请输入有效的服务端 IPv4 地址（如 192.168.1.45）")
             if not (1 <= cfg.port <= 65535):
                 raise ValueError("端口必须在 1~65535 之间")
 
@@ -504,26 +503,28 @@ class Deployer:
             self.report.patched_files = patch_server_for_lan(
                 root, self._server_backend_ip(root), cfg.port, self._log
             )
-        elif cfg.mode == Mode.FIKA_CLIENT:
-            self.report.patched_files = patch_client_launcher(
-                root, cfg.lan_ip, cfg.port, self._log
-            )
         elif cfg.mode == Mode.STANDALONE and cfg.local_headless:
-            # 单机版 Fika + 本地 Headless：后端保持 127.0.0.1，仅配置无头参数
+            # 单机版 Fika + 本地 Headless：本机即服务端，同样统一使用服务端 IP
             self.report.patched_files = patch_server_for_lan(
-                root, "127.0.0.1", cfg.port, self._log
+                root, self._server_backend_ip(root), cfg.port, self._log
             )
-            self._log("单机版 Fika 配置：后端地址保持 127.0.0.1，无需局域网 IP 与防火墙", "info")
+            self._log("单机版 Fika 配置：已按服务端 IP 设置 Fika 参数", "info")
         self._end(idx)
 
     def _server_backend_ip(self, root: Path) -> str:
         """服务端自己访问后端（以及对外声明后端）应使用的 IP。
 
-        本机目录部署时，运行工具的就是服务端 PC A，cfg.lan_ip 即服务端 IP；
-        网络共享 / 另一台电脑时，工具可能运行在客户端 B 上，绝不能把运行工具机器的
-        本机 IP 写进服务端与 Headless 配置，应从 UNC 主机推断服务端自己的地址。
+        服务端 IP 唯一来源：用户填写的 ip_host（网络共享 / UNC 目标自动取服务端主机 IP）。
+        绝不把运行工具机器的客户端本机 IP 写进服务端配置。
         """
-        return effective_backend_ip(root, self.config.lan_ip)
+        ip = effective_backend_ip(root, self.config.lan_ip)
+        if is_valid_ipv4(ip):
+            return ip
+        # 单机本地 Headless 未填服务端 IP 时，以本机局域网 IP 作为服务端 IP
+        from spt_deploy_studio.core.environment import detect_local_ipv4
+
+        local_ips = [x for x in detect_local_ipv4() if is_valid_ipv4(x)]
+        return local_ips[0] if local_ips else "127.0.0.1"
 
     def _step_firewall(self) -> None:
         idx = 6
@@ -621,7 +622,7 @@ class Deployer:
             self._end(idx, "skipped")
             return
         self._begin(idx)
-        ip = "127.0.0.1" if local_headless else self._server_backend_ip(root)
+        ip = self._server_backend_ip(root)
         self.report.lan_ip = ip
 
         headless_dir: Path | None = Path(cfg.headless_dir) if cfg.headless_dir else None
