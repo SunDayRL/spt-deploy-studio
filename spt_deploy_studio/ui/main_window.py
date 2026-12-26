@@ -1492,8 +1492,8 @@ class MainWindow(QMainWindow):
         self.download_all_btn.clicked.connect(
             lambda: self._start_download("all", ("plugin", "server", "headless", "manager"))
         )
-        self.ip_host.lineEdit().setPlaceholderText("如 192.168.1.45")
-        self.reconf_ip.setPlaceholderText("如 192.168.1.45")
+        self.ip_host.lineEdit().setPlaceholderText("默认 127.0.0.1，或填服务端 IP 如 192.168.1.45")
+        self.reconf_ip.setPlaceholderText("默认 127.0.0.1，或填服务端 IP 如 192.168.1.45")
         for card in (
             self.t_standalone, self.c_standalone,
             self.t_solo, self.c_solo,
@@ -1612,7 +1612,7 @@ class MainWindow(QMainWindow):
             return DeployConfig(
                 mode=mode,
                 target_dir=self.reconf_target.value(),
-                lan_ip=self.reconf_ip.text().strip(),
+                lan_ip=self.reconf_ip.text().strip() or "127.0.0.1",
                 port=self.reconf_port.value(),
                 reconfigure_only=True,
             )
@@ -1949,7 +1949,6 @@ class MainWindow(QMainWindow):
             "t_client": self.t_client.text(),
             "fika_client": self.fika_client.text(),
             "reconf_target": self.reconf_target.text(),
-            "reconf_ip": self.reconf_ip.text(),
             "download_dir": str(self.download_dir),
             "opt_headless_host": self.opt_host.findChild(QCheckBox, "headless_host").isChecked(),
             "bootstrap_server_host": self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked(),
@@ -1982,7 +1981,7 @@ class MainWindow(QMainWindow):
             value = s.value(key)
             if isinstance(value, str) and hasattr(self, key):
                 getattr(self, key).set_value(value)
-        for key in ("reconf_ip", "alias_host"):
+        for key in ("alias_host",):
             value = s.value(key)
             if isinstance(value, str):
                 getattr(self, key).setText(value)
@@ -2009,9 +2008,6 @@ class MainWindow(QMainWindow):
         if isinstance(saved_download_dir, str) and saved_download_dir:
             self.download_dir = Path(saved_download_dir)
             self.download_dir_card.line.setText(str(saved_download_dir))
-        saved_ip = s.value("ip_host")
-        if isinstance(saved_ip, str) and saved_ip:
-            self.ip_host.setEditText(saved_ip)
         role = s.value("fika_role")
         if role is not None and int(role) in (0, 1, 2):
             value = int(role)
