@@ -568,9 +568,12 @@ def test_legacy_disabled_headless_plugin_in_existing_dir_is_enabled(tmp_path: Pa
 def test_network_host_pauses_for_manual_headless_config_and_rechecks(tmp_path: Path, monkeypatch) -> None:
     """UNC/另一台电脑：不能启动对方电脑的 SPT.Server.exe；确认→检测→未生成再提示→生成后继续。"""
     from spt_deploy_studio.core import deployer as deployer_mod
+    from spt_deploy_studio.core import config_patch as config_patch_mod
 
     monkeypatch.setattr(deployer_mod, "is_network_path", lambda _path: True)
     monkeypatch.setattr(deployer_mod, "unc_host", lambda _path: "192.168.0.106")
+    monkeypatch.setattr(config_patch_mod, "is_network_path", lambda _path: True)
+    monkeypatch.setattr(config_patch_mod, "unc_host", lambda _path: "192.168.0.106")
     root = _make_existing_root(tmp_path)
     cfg = _host_config(tmp_path, existing_root=root)
     cfg.configure_firewall = True

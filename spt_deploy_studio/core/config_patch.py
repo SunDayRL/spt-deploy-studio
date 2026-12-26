@@ -24,6 +24,33 @@ from spt_deploy_studio.constants import (
     SERVER_EXE,
 )
 from spt_deploy_studio.core.archive import extract_archive, merge_tree
+from spt_deploy_studio.core.environment import detect_local_ipv4
+from spt_deploy_studio.core.paths import is_network_path, unc_host
+
+
+def effective_backend_ip(root: Path, ip: str) -> str:
+    """网络共享目标强制换算为服务端自己的 IP，杜绝把运行工具机器的本机 IP 写进服务端配置。"""
+    if not is_network_path(root):
+        return ip
+    host = unc_host(root)
+    if not host:
+        return "127.0.0.1"
+    try:
+        import ipaddress
+
+        ipaddress.IPv4Address(host)
+        return host
+    except ValueError:
+        pass
+    try:
+        import socket
+
+        resolved = socket.gethostbyname(host)
+        if resolved not in detect_local_ipv4():
+            return resolved
+    except OSError:
+        pass
+    return host
 
 LogFn = Callable[[str], None]
 
@@ -133,6 +160,7 @@ def patch_server_for_lan(
     局域网地址只需通过 http.json 与 fika.jsonc 配置。
     """
     patched: list[Path] = []
+    ip = effective_backend_ip(root, ip)
 
     # 0) 兼容修复：还原旧版本误改过的 database/server.json（存在 .spt_deploy_bak 时）
     for server_json in _find_files(root, "server.json"):
@@ -564,6 +592,7 @@ def configure_headless(
     """
     patched: list[Path] = []
     bases = [root] + ([headless_dir] if headless_dir and headless_dir != root else [])
+    ip = effective_backend_ip(root, ip)
 
     # 1) fika.jsonc：amount / generate / forceIp / aliases
     for fika_cfg in _find_files(root, "fika.jsonc"):

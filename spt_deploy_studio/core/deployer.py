@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import shutil
-import ipaddress
-import socket
 import subprocess
 import time
 from collections.abc import Callable
@@ -36,6 +34,7 @@ from spt_deploy_studio.core.config_patch import (
     apply_firewall_rule,
     configure_headless,
     create_headless_copy,
+    effective_backend_ip,
     patch_client_launcher,
     patch_server_for_lan,
 )
@@ -524,19 +523,7 @@ class Deployer:
         网络共享 / 另一台电脑时，工具可能运行在客户端 B 上，绝不能把运行工具机器的
         本机 IP 写进服务端与 Headless 配置，应从 UNC 主机推断服务端自己的地址。
         """
-        if not is_network_path(root):
-            return self.config.lan_ip
-        host = unc_host(root)
-        if host:
-            try:
-                ipaddress.IPv4Address(host)
-                return host
-            except ValueError:
-                try:
-                    return socket.gethostbyname(host)
-                except OSError:
-                    pass
-        return "127.0.0.1"
+        return effective_backend_ip(root, self.config.lan_ip)
 
     def _step_firewall(self) -> None:
         idx = 6

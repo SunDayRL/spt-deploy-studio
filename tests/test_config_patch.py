@@ -7,6 +7,7 @@ from pathlib import Path
 
 from spt_deploy_studio.core.archive import _safe_target
 from spt_deploy_studio.core.config_patch import (
+    effective_backend_ip,
     build_headless_start_script,
     configure_headless,
     load_jsonc,
@@ -126,6 +127,37 @@ def test_unc_host_extracts_server_address() -> None:
     assert unc_host("//RL-NAS/eft_server/Client") == "RL-NAS"
     assert unc_host(r"C:\EFT\Client") is None
     assert unc_host(None) is None
+
+
+def test_patch_server_for_lan_never_writes_local_ip_for_network_target(tmp_path: Path, monkeypatch) -> None:
+    """网络共享目标即使传入客户端本机 IP，也必须强制换算成 UNC 服务端 IP。"""
+    from spt_deploy_studio.core import config_patch as cp
+
+    monkeypatch.setattr(cp, "is_network_path", lambda _path: True)
+    monkeypatch.setattr(cp, "unc_host", lambda _path: "192.168.0.106")
+    assert effective_backend_ip(r"\\192.168.0.106\eft_server", "192.168.0.101") == "192.168.0.106"
+
+    http = tmp_path / "SPT_Runtime" / "SPT_Data" / "configs" / "http.json"
+    http.parent.mkdir(parents=True)
+    http.write_text(json.dumps({"ip": "127.0.0.1", "backendIp": "192.168.0.101"}), encoding="utf-8")
+    fika = tmp_path / "SPT_Runtime" / "user" / "mods" / "fika-server" / "assets" / "configs" / "fika.jsonc"
+    fika.parent.mkdir(parents=True)
+    fika.write_text(
+        json.dumps(
+            {
+                "server": {"SPT": {"http": {"backendIp": "192.168.0.101"}}},
+                "headless": {"scripts": {"forceIp": "https://192.168.0.101:6969"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    logs: list[str] = []
+    cp.patch_server_for_lan(tmp_path, "192.168.0.101", 6969, lambda msg, level="info": logs.append(msg))
+    assert load_jsonc(http)["backendIp"] == "192.168.0.106"
+    fika_data = load_jsonc(fika)
+    assert fika_data["server"]["SPT"]["http"]["backendIp"] == "192.168.0.106"
+    assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.0.106:6969"
 
 
 def test_build_headless_start_script_uses_relative_paths_and_full_startup_order(tmp_path: Path) -> None:
