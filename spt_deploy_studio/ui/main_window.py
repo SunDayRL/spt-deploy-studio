@@ -1126,6 +1126,38 @@ class MainWindow(QMainWindow):
         self.role_solo_btn.setChecked(True)
         header.addWidget(sub_card)
 
+        # 服务端 IP 门槛：Fika + Headless 下必须先填服务端 IP，服务端/客户端两块才可操作
+        ip_card = QFrame()
+        ip_card.setObjectName("card")
+        ip_row = QHBoxLayout(ip_card)
+        ip_row.setContentsMargins(16, 12, 16, 12)
+        ip_row.setSpacing(12)
+        ip_label = QLabel("服务端 IP")
+        ip_label.setObjectName("fieldLabel")
+        ip_label.setToolTip(TOOLTIP_RECONF_HOST)
+        self.ip_host = QComboBox()
+        self.ip_host.setEditable(True)
+        self.ip_host.setMinimumWidth(180)
+        self.ip_host.addItems(("127.0.0.1", "0.0.0.0"))
+        self.ip_host.setEditText("")
+        self.ip_host.lineEdit().setPlaceholderText("如 192.168.1.45（必填）")
+        port_label = QLabel("端口")
+        port_label.setObjectName("fieldLabel")
+        self.port_host = QSpinBox()
+        self.port_host.setRange(1, 65535)
+        self.port_host.setValue(DEFAULT_PORT)
+        self.ip_hint = QLabel("必填：服务端与客户端均使用此 IP；客户端将自动登记 Fika Server（<服务端IP>:端口）")
+        self.ip_hint.setObjectName("hint")
+        self.ip_hint.setWordWrap(True)
+        self.ip_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        ip_row.addWidget(ip_label)
+        ip_row.addWidget(self.ip_host)
+        ip_row.addWidget(port_label)
+        ip_row.addWidget(self.port_host)
+        ip_row.addWidget(self.ip_hint, 1)
+        self.ip_gate_card = ip_card
+        header.addWidget(ip_card)
+
         p, lay = self._make_subpage()
         self.fika_subpages = _CurrentPageStackedWidget()
         lay.addWidget(self.fika_subpages)
@@ -1191,36 +1223,6 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.c_host)
         lay.addWidget(self.s_host)
         self._add_target_card(lay, "host", self.t_host)
-
-        self._section(lay, "局域网版 · 服务端 + Headless 配置")
-        ip_card = QFrame()
-        ip_card.setObjectName("card")
-        ip_row = QHBoxLayout(ip_card)
-        ip_row.setContentsMargins(16, 12, 16, 12)
-        ip_row.setSpacing(12)
-        ip_label = QLabel("服务端 IP")
-        ip_label.setObjectName("fieldLabel")
-        ip_label.setToolTip(TOOLTIP_RECONF_HOST)
-        self.ip_host = QComboBox()
-        self.ip_host.setEditable(True)
-        self.ip_host.setMinimumWidth(180)
-        self.ip_host.addItems(("127.0.0.1", "0.0.0.0"))
-        self.ip_host.setEditText("127.0.0.1")
-        port_label = QLabel("端口")
-        port_label.setObjectName("fieldLabel")
-        self.port_host = QSpinBox()
-        self.port_host.setRange(1, 65535)
-        self.port_host.setValue(DEFAULT_PORT)
-        self.ip_hint = QLabel("默认 127.0.0.1；Headless 无法识别时填服务端局域网 IP（建议绑定静态 IP）")
-        self.ip_hint.setObjectName("hint")
-        self.ip_hint.setWordWrap(True)
-        self.ip_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        ip_row.addWidget(ip_label)
-        ip_row.addWidget(self.ip_host)
-        ip_row.addWidget(port_label)
-        ip_row.addWidget(self.port_host)
-        ip_row.addWidget(self.ip_hint, 1)
-        lay.addWidget(ip_card)
 
         self.fika_host = FieldCard(
             "① Fika Plugin · 客户端插件 zip（联机必需）",
@@ -1484,6 +1486,8 @@ class MainWindow(QMainWindow):
         self.sidebar.nav_group.idClicked.connect(self._on_nav_id_clicked)
         self.fika_role_group.idClicked.connect(self._on_fika_role_changed)
         self.fika_sub_role_group.idClicked.connect(self._on_fika_role_changed)
+        self.ip_host.editTextChanged.connect(lambda _text: self._update_ip_gate())
+        self.ip_host.currentIndexChanged.connect(lambda _idx: self._update_ip_gate())
         self.start_btn.clicked.connect(self._on_start)
         self.cancel_btn.clicked.connect(self._on_cancel)
         self.reconf_btn.clicked.connect(self._on_reconfigure)
@@ -1534,11 +1538,32 @@ class MainWindow(QMainWindow):
     def _on_fika_role_changed(self, _id: int) -> None:
         solo = self.role_solo_btn.isChecked()
         self.sub_role_card.setVisible(not solo)
+        self.ip_gate_card.setVisible(not solo)
         idx = 0 if solo else (1 if self.role_host_btn.isChecked() else 2)
         self.fika_subpages.setCurrentIndex(idx)
         self._update_sidebar_versions()
         self._update_resolved_labels()
+        self._update_ip_gate()
         self._sync_content_height()
+
+    def _update_ip_gate(self) -> None:
+        """Fika + Headless 必须先填有效服务端 IP，否则服务端/客户端两块灰显且不可部署。"""
+        solo = self.role_solo_btn.isChecked()
+        from spt_deploy_studio.core.environment import is_valid_server_ip
+
+        ip_ok = is_valid_server_ip(self.ip_host.currentText().strip())
+        unlocked = solo or ip_ok
+        self.sub_role_card.setEnabled(unlocked)
+        self.fika_subpages.setEnabled(unlocked)
+        self.ip_hint.setObjectName("hint" if unlocked else "badgeWarn")
+        self.ip_hint.style().unpolish(self.ip_hint)
+        self.ip_hint.style().polish(self.ip_hint)
+        self.ip_hint.setText(
+            "请先填写服务端 IP，填写后「服务端部署」与「客户端部署」才可操作"
+            if not unlocked
+            else f"服务端与客户端统一使用此 IP；客户端将自动登记 Fika Server（{self.ip_host.currentText().strip()}:{self.port_host.value()}）"
+        )
+        self._update_start_button_state()
 
     def _sync_content_height(self) -> None:
         """让滚动区高度贴合当前页内容，避免切到短页时底部出现大片空白。"""
@@ -1561,7 +1586,15 @@ class MainWindow(QMainWindow):
     def _update_start_button_state(self) -> None:
         index = self.pages.currentIndex()
         running = self.worker is not None and self.worker.isRunning()
-        self.start_btn.setEnabled(index in (0, 1) and not running)
+        from spt_deploy_studio.core.environment import is_valid_server_ip
+
+        fika_gate_ok = (
+            self.role_solo_btn.isChecked()
+            or is_valid_server_ip(self.ip_host.currentText().strip())
+        )
+        self.start_btn.setEnabled(
+            index in (0, 1) and not running and (index == 0 or fika_gate_ok)
+        )
 
     def _on_nav_changed(self) -> None:
         key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "standalone")
@@ -1569,6 +1602,7 @@ class MainWindow(QMainWindow):
         self.fika_header.setVisible(index == 1)
         self.pages.setCurrentIndex(index)
         self._update_start_button_state()
+        self._update_ip_gate()
         self.start_btn.setText("单机部署" if index == 0 else "Fika 部署")
         self._refresh_action_controls()
         if key == "environment":
@@ -1662,6 +1696,8 @@ class MainWindow(QMainWindow):
                 cfg.client_archive = self.c_client.value()
                 cfg.server_archive = self.s_client.value()
             cfg.target_dir = self.t_client.value()
+            cfg.lan_ip = self.ip_host.currentText().strip()
+            cfg.port = self.port_host.value()
             cfg.fika_plug = self.fika_client.value()
         return cfg
 

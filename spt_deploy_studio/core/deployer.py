@@ -215,6 +215,10 @@ class Deployer:
             raise ValueError("请选择部署路径")
         if not is_ascii_path(target):
             raise ValueError("部署路径包含中文或特殊字符，SPT 会导致启动异常，请改用纯英文路径（如 E:\\EFT）")
+        if cfg.mode in (Mode.FIKA_HOST, Mode.FIKA_CLIENT) and not is_valid_server_ip(
+            effective_backend_ip(target, cfg.lan_ip)
+        ):
+            raise ValueError("请先填写有效的服务端 IP（服务端与客户端统一使用）")
         self._validate_fika_inputs()
 
         needs_server = cfg.mode in (Mode.STANDALONE, Mode.FIKA_HOST)
@@ -515,7 +519,7 @@ class Deployer:
             # 客户端不修改任何 Fika 配置文件，只在 SPT.Launcher 服务器列表自动登记 Fika 服务器
             ip = effective_backend_ip(root, cfg.lan_ip)
             if not is_valid_server_ip(ip):
-                ip = "127.0.0.1"
+                raise ValueError("请先填写有效的服务端 IP（客户端将据此自动登记 Fika 服务器）")
             self.report.patched_files = ensure_launcher_server(
                 root, ip, cfg.port, self._log
             )

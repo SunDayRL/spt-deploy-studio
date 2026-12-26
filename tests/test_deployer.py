@@ -207,6 +207,7 @@ def test_fika_client_auto_registers_launcher_server(tmp_path: Path) -> None:
             client_archive=client,
             server_archive=server,
             target_dir=target.parent,
+            lan_ip="192.168.1.45",
         )
     )
     assert err is None
@@ -214,7 +215,7 @@ def test_fika_client_auto_registers_launcher_server(tmp_path: Path) -> None:
     data = json.loads(launcher_settings.read_text(encoding="utf-8"))
     assert data["FirstRun"] is False
     assert len(data["Servers"]) == 1
-    assert data["Servers"][0]["IpAddress"] == "127.0.0.1:6969"
+    assert data["Servers"][0]["IpAddress"] == "192.168.1.45:6969"
     assert data["Servers"][0]["Name"] == "Fika Server"
     assert data["Servers"][0]["Locked"] is False
     assert any("Fika Server" in line for line in logs)
@@ -226,7 +227,21 @@ def test_fika_client_auto_registers_launcher_server(tmp_path: Path) -> None:
             client_archive=client,
             server_archive=server,
             target_dir=target.parent,
+            lan_ip="192.168.1.45",
         )
     )
     assert err2 is None
     assert len(json.loads(launcher_settings.read_text(encoding="utf-8"))["Servers"]) == 1
+
+
+def test_fika_client_without_server_ip_is_rejected(tmp_path: Path) -> None:
+    client, server = _fixtures(tmp_path)
+    _report, err, _logs = _run(
+        DeployConfig(
+            mode=Mode.FIKA_CLIENT,
+            client_archive=client,
+            server_archive=server,
+            target_dir=tmp_path / "EFT-Client",
+        )
+    )
+    assert err is not None and "服务端 IP" in err

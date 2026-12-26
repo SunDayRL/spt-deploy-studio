@@ -318,7 +318,16 @@ def test_fika_role_buttons_have_beginner_tooltips_without_changing_labels(
         assert "不用来玩游戏" in host_tip
         assert "SPT.Launcher.exe" in client_tip and "不用管 SPT.Server.exe" in client_tip
         assert "Use Headless Host" in client_tip
-        assert window.ip_host.currentText() == "127.0.0.1"
+        assert window.ip_host.currentText() == ""
+        assert window.role_headless_btn.isChecked() is False
+        window.role_headless_btn.setChecked(True)
+        window._on_fika_role_changed(1)
+        assert window.ip_gate_card.isHidden() is False
+        assert window.sub_role_card.isEnabled() is False
+        assert window.fika_subpages.isEnabled() is False
+        window.ip_host.setEditText("192.168.1.45")
+        assert window.sub_role_card.isEnabled() is True
+        assert window.fika_subpages.isEnabled() is True
         assert not hasattr(window, "port_client")
     finally:
         window.close()
