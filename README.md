@@ -24,7 +24,7 @@
 - **旧版合并包兼容**：核心层仍兼容单一 Fika 合并包与官方 `Fika-Installer.exe`。
 - **环境检测与工具**：逐项检测 7-Zip / .NET 10 / ASP.NET Core 10，缺失项可直接打开官方下载页；列出本机 IPv4 并可一键填入/复制；「我是服务端 PC A / 我是客户端 PC B」明确区分 IP 含义，可对已部署目录只重新应用 IP 配置而无需重新解压。
 - **版本自动识别**：侧边栏根据所选客户端/服务端/Fika 压缩包名，以及已部署目录中的 `EscapeFromTarkov.exe` / `SPT.Server.exe` / `Fika.Core.dll` PE 版本资源与 SPT 配置，动态显示 EFT / SPT / Fika 版本与 build 号。
-- **Mod 清单（不自动下载）**：扫描已部署目录中的客户端 Mod（`BepInEx\plugins`）与服务端 Mod（`SPT\user\mods`），**默认自动过滤离线版 / SPT / Fika 自带的基础组件**（`sptushonka\` 下的 `SPTushonka.*.dll`、`Fika.Core.dll` / `Fika.Headless.dll`、`0Harmony` / `ConfigurationManager` / BepInEx 核心、`fika-server` 等），只列出你自己安装的第三方 Mod；扫描摘要会提示忽略了多少内置组件。可把已安装列表一键设为「我的常用 Mod 清单」，手动增删改条目，换版本后逐项核对已安装 / 未安装 / 部分缺失 / 版本不一致，并可导入导出 JSON 清单与逐项勾选的 TXT/Markdown 清单。清单默认保存在 `%LOCALAPPDATA%\SPT Deploy Studio\mod_list.json`，绝不会自动下载或安装任何第三方 Mod。
+- **专注安装部署**：Mod 管理与版本兼容校验已独立为 [EFT_MOD_Manager](../EFT_MOD_Manager)，本工具只负责 SPT / Fika / Headless 的部署与配置。
 
 ## 目录结构
 
@@ -45,7 +45,6 @@ spt-deploy-studio/
 │   │   ├── downloads.py     # 官方 Fika Release 清单 / SHA256 下载校验
 │   │   ├── environment.py   # 环境检测
 │   │   ├── fika_packages.py # Fika 三分包识别 / 版本校验 / 定向安装
-│   │   ├── modlist.py       # Mod 清单扫描 / 比对 / JSON 与文本导出
 │   │   ├── official_sources.py # SP-Tushonka 官方 SPT 发布清单解析 / 官方镜像下载校验
 │   │   ├── paths.py         # 版本子目录解析
 │   │   ├── server_bootstrap.py # 自动首启服务端生成 Headless 配置

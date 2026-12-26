@@ -59,13 +59,7 @@ def _make_window(qapp, tmp_path: Path, monkeypatch):
         "QSettings",
         lambda *_args, **_kwargs: QSettings(str(settings_file), QSettings.Format.IniFormat),
     )
-    monkeypatch.setattr(
-        mw.MainWindow,
-        "_default_mod_manifest_path",
-        lambda _self: tmp_path / "test_mod_list.json",
-    )
     window = mw.MainWindow()
-    window.mod_manifest_path = tmp_path / "test_mod_list.json"
     return window
 
 

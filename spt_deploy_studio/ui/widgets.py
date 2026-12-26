@@ -111,7 +111,6 @@ class Sidebar(QFrame):
         for key, text in (
             ("standalone", "  单机部署"),
             ("fika", "  Fika 部署"),
-            ("mods", "  Mod 清单"),
             ("environment", "  环境检测与工具"),
         ):
             btn = QPushButton(text)

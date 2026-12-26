@@ -6,10 +6,9 @@ import os
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QDesktopServices
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
@@ -18,7 +17,6 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -31,8 +29,6 @@ from PyQt6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -74,24 +70,6 @@ from spt_deploy_studio.core.official_sources import (
     download_spt_release,
     fetch_spt_releases,
     match_release_index,
-)
-from spt_deploy_studio.core.modlist import (
-    SIDE_LABELS,
-    SIDE_ORDER,
-    STATUS_LABELS,
-    CheckResult,
-    InstalledMod,
-    ModListDocument,
-    ModRequirement,
-    build_document,
-    check_requirements,
-    format_mod_list_text,
-    load_mod_list,
-    normalize_side,
-    requirements_from_installed,
-    save_mod_list,
-    scan_installed_mods,
-    summarize_results,
 )
 from spt_deploy_studio.core.paths import resolve_target_dir
 from spt_deploy_studio.core.version_detect import (
@@ -523,11 +501,6 @@ class MainWindow(QMainWindow):
         self.download_dir = default_dir
         self.catalog_worker: CatalogWorker | None = None
         self._download_targets: dict[str, FieldCard] = {}
-        self.installed_mods: list[InstalledMod] = []
-        self.mod_check_results: list[CheckResult] = []
-        self.mod_manifest_path = self._default_mod_manifest_path()
-        self.mod_manifest_dirty = False
-        self._manifest_load_failed = False
         self._fika_pair_labels: list[QLabel] = []
         self._fika_role_labels: list[QLabel] = []
         self._close_requested = False
@@ -537,7 +510,6 @@ class MainWindow(QMainWindow):
         self._load_settings()
         self._refresh_environment()
         self._on_nav_changed()
-        self._load_mod_manifest_into_table()
 
     # ---------------- UI 构建 ----------------
 
@@ -705,10 +677,6 @@ class MainWindow(QMainWindow):
             fika_server = None
             base = self.t_client.value()
             fika_enabled = True
-        elif idx == 2:
-            client = server = plug = fika_server = None
-            base = self.mod_dir.value()
-            fika_enabled = None
         else:
             client = server = plug = fika_server = None
             base = self.reconf_target.value()
@@ -961,6 +929,25 @@ class MainWindow(QMainWindow):
             cb.setChecked(default)
             cb.setObjectName(key)
             layout.addWidget(cb, idx // 2, idx % 2)
+        return card
+
+    def _info_card(self, title: str, body: str, url: str, link_text: str) -> QFrame:
+        card = QFrame()
+        card.setObjectName("card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(6)
+        h = QHBoxLayout()
+        t = QLabel(title)
+        t.setObjectName("fieldLabel")
+        h.addWidget(t)
+        h.addStretch(1)
+        h.addWidget(self._link(link_text, url))
+        layout.addLayout(h)
+        desc = QLabel(body)
+        desc.setObjectName("hint")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
         return card
 
     def _build_pages(self) -> None:
@@ -1305,9 +1292,6 @@ class MainWindow(QMainWindow):
         self.fika_subpages.addWidget(p_client)
         self.pages.addWidget(p)
 
-        # ---------- Mod 清单 ----------
-        self._build_mod_page()
-
         # ---------- 环境检测与工具 ----------
         p, lay = self._make_page(
             "环境检测与工具",
@@ -1451,541 +1435,6 @@ class MainWindow(QMainWindow):
             "client": self.source_client.findChild(QCheckBox, "existing_client"),
         }
 
-    # ---------------- Mod 清单页 ----------------
-
-    def _default_mod_manifest_path(self) -> Path:
-        base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
-        if not base:
-            base = str(Path.home() / ".spt_deploy_studio")
-        return Path(base) / "SPT Deploy Studio" / "mod_list.json"
-
-    def _new_table(self, headers: tuple[str, ...], *, editable: bool = False) -> QTableWidget:
-        table = QTableWidget(0, len(headers))
-        table.setHorizontalHeaderLabels(list(headers))
-        table.verticalHeader().setVisible(False)
-        table.verticalHeader().setDefaultSectionSize(32)
-        table.setAlternatingRowColors(True)
-        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        if editable:
-            table.setEditTriggers(
-                QAbstractItemView.EditTrigger.DoubleClicked
-                | QAbstractItemView.EditTrigger.EditKeyPressed
-                | QAbstractItemView.EditTrigger.AnyKeyPressed
-            )
-        else:
-            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        table.setMinimumHeight(110)
-        table.setMaximumHeight(160)
-        return table
-
-    def _build_mod_page(self) -> None:
-        p, lay = self._make_page(
-            "Mod 清单",
-            "不自动下载 Mod：维护你喜欢的 Mod 清单，在任意已部署版本中检查是否已安装，并导出清单方便换版本时逐项核对。扫描默认忽略离线版自带的 SPTushonka / BepInEx / Fika 组件，只列出你自己安装的第三方 Mod。",
-        )
-
-        def make_btn(text: str, tooltip: str = "") -> QPushButton:
-            btn = QPushButton(text)
-            btn.setObjectName("secondary")
-            if tooltip:
-                btn.setToolTip(tooltip)
-            return btn
-
-        # 1) 扫描已部署目录
-        self._section(lay, "1. 扫描当前部署目录中的 Mod")
-        self.mod_dir = FieldCard(
-            "已部署的游戏目录",
-            "选择具体版本目录，例如 E:\\EFT\\1.3.5.1.48982；会扫描 BepInEx\\plugins 与 SPT\\user\\mods",
-            kind="dir",
-            placeholder="如 E:\\EFT\\1.3.5.1.48982",
-        )
-        lay.addWidget(self.mod_dir)
-
-        scan_row = QHBoxLayout()
-        scan_row.setSpacing(10)
-        self.mod_scan_btn = make_btn("扫描已安装 Mod", "扫描该目录下 BepInEx\\plugins 与 SPT\\user\\mods")
-        self.mod_scan_summary = QLabel("尚未扫描")
-        self.mod_scan_summary.setObjectName("hint")
-        self.mod_scan_summary.setWordWrap(True)
-        scan_row.addWidget(self.mod_scan_btn)
-        scan_row.addWidget(self.mod_scan_summary, 1)
-        lay.addLayout(scan_row)
-
-        self.mod_installed_table = self._new_table(("Mod 名称", "类型", "版本", "安装路径"))
-        ih = self.mod_installed_table.horizontalHeader()
-        ih.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        ih.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        ih.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        ih.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        self.mod_installed_table.setColumnWidth(1, 78)
-        self.mod_installed_table.setColumnWidth(2, 100)
-        self.mod_installed_table.setColumnWidth(3, 270)
-        lay.addWidget(self.mod_installed_table)
-
-        installed_btns = QHBoxLayout()
-        installed_btns.setSpacing(8)
-        self.mod_export_installed_json_btn = make_btn("导出为 JSON 清单…", "把当前扫描到的 Mod 导出为可再次导入的清单文件")
-        self.mod_export_installed_txt_btn = make_btn("导出为 TXT 清单…", "导出人读文本清单，方便换版本时逐项查找")
-        self.mod_adopt_btn = make_btn("设为常用清单", "用当前扫描到的已安装 Mod 替换「我的常用 Mod 清单」")
-        installed_btns.addWidget(self.mod_export_installed_json_btn)
-        installed_btns.addWidget(self.mod_export_installed_txt_btn)
-        installed_btns.addWidget(self.mod_adopt_btn)
-        installed_btns.addStretch(1)
-        lay.addLayout(installed_btns)
-
-        # 2) 常用清单编辑
-        self._section(lay, "2. 我的常用 Mod 清单（手动维护 · 不自动下载）")
-        manifest_hint = QLabel(f"本机清单文件：{self.mod_manifest_path}（修改后点「保存清单」）")
-        manifest_hint.setObjectName("hint")
-        manifest_hint.setWordWrap(True)
-        manifest_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        lay.addWidget(manifest_hint)
-
-        manifest_btns1 = QHBoxLayout()
-        manifest_btns1.setSpacing(8)
-        self.mod_add_row_btn = make_btn("添加一行")
-        self.mod_del_row_btn = make_btn("删除选中")
-        self.mod_import_btn = make_btn("导入 JSON…", "导入之前导出的 Mod 清单 JSON")
-        self.mod_save_btn = make_btn("保存清单")
-        for b in (self.mod_add_row_btn, self.mod_del_row_btn, self.mod_import_btn, self.mod_save_btn):
-            manifest_btns1.addWidget(b)
-        manifest_btns1.addStretch(1)
-        lay.addLayout(manifest_btns1)
-
-        self.mod_manifest_table = self._new_table(
-            ("Mod 名称", "需要的端", "期望版本（可选）", "备注 / 来源"), editable=True
-        )
-        mh = self.mod_manifest_table.horizontalHeader()
-        mh.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        mh.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        mh.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        mh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.mod_manifest_table.setColumnWidth(0, 250)
-        self.mod_manifest_table.setColumnWidth(1, 105)
-        self.mod_manifest_table.setColumnWidth(2, 135)
-        lay.addWidget(self.mod_manifest_table)
-
-        manifest_footer = QHBoxLayout()
-        manifest_footer.setSpacing(8)
-        self.mod_manifest_summary = QLabel("当前清单：0 条")
-        self.mod_manifest_summary.setObjectName("hint")
-        manifest_footer.addWidget(self.mod_manifest_summary, 1)
-        self.mod_export_manifest_json_btn = make_btn("导出 JSON…")
-        self.mod_export_manifest_txt_btn = make_btn("导出 TXT…")
-        manifest_footer.addWidget(self.mod_export_manifest_json_btn)
-        manifest_footer.addWidget(self.mod_export_manifest_txt_btn)
-        lay.addLayout(manifest_footer)
-
-        # 3) 检查安装情况
-        self._section(lay, "3. 检查当前安装情况")
-        check_row = QHBoxLayout()
-        check_row.setSpacing(10)
-        self.mod_check_btn = QPushButton("检查当前安装")
-        self.mod_check_btn.setObjectName("primary")
-        self.mod_check_btn.setToolTip("按「我的常用 Mod 清单」核对当前已部署目录")
-        self.mod_check_summary = QLabel("尚未检查")
-        self.mod_check_summary.setObjectName("hint")
-        self.mod_check_summary.setWordWrap(True)
-        check_row.addWidget(self.mod_check_btn)
-        check_row.addWidget(self.mod_check_summary, 1)
-        lay.addLayout(check_row)
-
-        self.mod_check_table = self._new_table(
-            ("Mod 名称", "需要的端", "期望版本", "状态", "已安装版本", "说明")
-        )
-        ch = self.mod_check_table.horizontalHeader()
-        ch.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        ch.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        ch.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        ch.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        ch.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
-        ch.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        self.mod_check_table.setColumnWidth(1, 72)
-        self.mod_check_table.setColumnWidth(2, 82)
-        self.mod_check_table.setColumnWidth(3, 92)
-        self.mod_check_table.setColumnWidth(4, 165)
-        lay.addWidget(self.mod_check_table)
-
-        rule = QLabel(
-            "匹配规则：名称忽略大小写与标点，支持前缀匹配（如 Fika 可匹配 Fika.Core）；"
-            "需要端为「双端」时客户端与服务端都要安装。期望版本留空表示不校验版本。"
-        )
-        rule.setObjectName("hint")
-        rule.setWordWrap(True)
-        lay.addWidget(rule)
-        lay.addStretch(1)
-        self.pages.addWidget(p)
-
-    def _info_card(self, title: str, body: str, url: str, link_text: str) -> QFrame:
-        card = QFrame()
-        card.setObjectName("card")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(6)
-        h = QHBoxLayout()
-        t = QLabel(title)
-        t.setObjectName("fieldLabel")
-        h.addWidget(t)
-        h.addStretch(1)
-        h.addWidget(self._link(link_text, url))
-        layout.addLayout(h)
-        desc = QLabel(body)
-        desc.setObjectName("hint")
-        desc.setWordWrap(True)
-        layout.addWidget(desc)
-        return card
-
-    # ---------------- Mod 清单操作 ----------------
-
-    def _populate_installed_table(self) -> None:
-        table = self.mod_installed_table
-        table.setRowCount(0)
-        for mod in self.installed_mods:
-            row = table.rowCount()
-            table.insertRow(row)
-            values = (mod.name, SIDE_LABELS.get(mod.side, mod.side), mod.version or "未知", mod.path or "")
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if col == 1:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if col == 3:
-                    item.setToolTip(value)
-                table.setItem(row, col, item)
-
-    def _on_scan_mods(self) -> list[InstalledMod]:
-        path = self.mod_dir.value()
-        if not path or not path.is_dir():
-            QMessageBox.information(
-                self, "请选择目录", "请先选择已部署的游戏版本目录（例如 E:\\EFT\\1.3.5.1.48982）。"
-            )
-            return []
-        try:
-            mods = scan_installed_mods(path)
-            builtin_count = max(
-                0, len(scan_installed_mods(path, include_builtin=True)) - len(mods)
-            )
-        except Exception as exc:  # 防御异常目录
-            QMessageBox.warning(self, "扫描失败", f"扫描 Mod 时出错：{exc}")
-            return []
-        self.installed_mods = mods
-        self._populate_installed_table()
-        builtin_note = f"（已自动忽略 {builtin_count} 个离线版自带组件）" if builtin_count else ""
-        client_count = sum(1 for m in mods if m.side == "client")
-        server_count = len(mods) - client_count
-        if mods:
-            self.mod_scan_summary.setText(
-                f"发现 {len(mods)} 个 Mod：客户端 {client_count} 个，服务端 {server_count} 个{builtin_note}"
-            )
-            self.log_console.append(
-                f"扫描完成：{path} → 客户端 {client_count} 个，服务端 {server_count} 个{builtin_note}",
-                "ok",
-            )
-        else:
-            self.mod_scan_summary.setText(
-                "未发现第三方 Mod" + builtin_note
-                + "（离线版自带的 SPTushonka / BepInEx / Fika 组件已自动过滤，不属于你安装的 Mod）"
-            )
-            self.log_console.append(
-                f"未在 {path} 发现第三方 Mod{builtin_note}（内置组件已自动忽略）", "info"
-            )
-        self._update_sidebar_versions()
-        return mods
-
-    def _insert_manifest_row(self, req: ModRequirement | None = None) -> int:
-        table = self.mod_manifest_table
-        req = req or ModRequirement("")
-        row = table.rowCount()
-        table.insertRow(row)
-        table.setItem(row, 0, QTableWidgetItem(req.name))
-        combo = QComboBox()
-        for code in SIDE_ORDER:
-            combo.addItem(SIDE_LABELS[code], code)
-        idx = combo.findData(normalize_side(req.side))
-        combo.setCurrentIndex(max(0, idx))
-        combo.currentIndexChanged.connect(self._mark_manifest_dirty)
-        table.setCellWidget(row, 1, combo)
-        table.setItem(row, 2, QTableWidgetItem(req.version))
-        table.setItem(row, 3, QTableWidgetItem(req.note))
-        return row
-
-    def _populate_manifest_table(self, mods: list[ModRequirement]) -> None:
-        table = self.mod_manifest_table
-        table.blockSignals(True)
-        try:
-            table.setRowCount(0)
-            for req in mods:
-                self._insert_manifest_row(req)
-        finally:
-            table.blockSignals(False)
-        self.mod_manifest_dirty = False
-        self._update_manifest_summary()
-
-    def _collect_manifest_from_table(self) -> list[ModRequirement]:
-        reqs: list[ModRequirement] = []
-        table = self.mod_manifest_table
-        for row in range(table.rowCount()):
-            name_item = table.item(row, 0)
-            name = name_item.text().strip() if name_item else ""
-            if not name:
-                continue
-            combo = table.cellWidget(row, 1)
-            side = combo.currentData() if isinstance(combo, QComboBox) else "any"
-            ver_item = table.item(row, 2)
-            note_item = table.item(row, 3)
-            reqs.append(
-                ModRequirement(
-                    name=name,
-                    side=normalize_side(side or "any"),
-                    version=ver_item.text().strip() if ver_item else "",
-                    note=note_item.text().strip() if note_item else "",
-                )
-            )
-        return reqs
-
-    def _update_manifest_summary(self) -> None:
-        if not hasattr(self, "mod_manifest_summary"):
-            return
-        count = len(self._collect_manifest_from_table())
-        suffix = " · 已修改（未保存）" if self.mod_manifest_dirty else ""
-        self.mod_manifest_summary.setText(f"当前清单：{count} 条{suffix}")
-
-    def _mark_manifest_dirty(self, *_args) -> None:
-        self.mod_manifest_dirty = True
-        self._update_manifest_summary()
-
-    def _on_manifest_item_changed(self, _item=None) -> None:
-        self.mod_manifest_dirty = True
-        self._update_manifest_summary()
-
-    def _load_mod_manifest_into_table(self) -> None:
-        self.mod_manifest_dirty = False
-        if not self.mod_manifest_path.is_file():
-            self._update_manifest_summary()
-            return
-        try:
-            doc = load_mod_list(self.mod_manifest_path)
-        except ValueError as exc:
-            self._manifest_load_failed = True
-            self.log_console.append(f"读取常用 Mod 清单失败：{exc}", "warn")
-            self._update_manifest_summary()
-            return
-        self._manifest_load_failed = False
-        self._populate_manifest_table(doc.mods)
-        self.log_console.append(f"已加载常用 Mod 清单：{len(doc.mods)} 条", "info")
-
-    def _save_mod_manifest(self, silent: bool = False) -> bool:
-        reqs = self._collect_manifest_from_table()
-        game_version, spt_version = "", ""
-        if self.mod_dir.value() and self.mod_dir.value().is_dir():
-            info = detect_from_deployment(self.mod_dir.value())
-            game_version, spt_version = info.game, info.spt
-        doc = build_document(reqs, game_version=game_version, spt_version=spt_version)
-        try:
-            save_mod_list(self.mod_manifest_path, doc)
-        except OSError as exc:
-            self.log_console.append(f"保存 Mod 清单失败：{exc}", "error")
-            if not silent:
-                QMessageBox.warning(self, "保存失败", f"无法保存清单：{exc}")
-            return False
-        self.mod_manifest_dirty = False
-        self._manifest_load_failed = False
-        self._update_manifest_summary()
-        if not silent:
-            self.log_console.append(f"已保存常用 Mod 清单：{len(reqs)} 条 → {self.mod_manifest_path}", "ok")
-            self.mod_manifest_summary.setText(f"当前清单：{len(reqs)} 条 · 已保存 ✓")
-        return True
-
-    def _on_save_manifest(self) -> None:
-        self._save_mod_manifest(silent=False)
-
-    def _on_add_mod_row(self) -> None:
-        row = self._insert_manifest_row()
-        self.mod_manifest_table.scrollToBottom()
-        item = self.mod_manifest_table.item(row, 0)
-        if item:
-            self.mod_manifest_table.editItem(item)
-        self.mod_manifest_dirty = True
-        self._update_manifest_summary()
-
-    def _on_delete_mod_rows(self) -> None:
-        selected = {index.row() for index in self.mod_manifest_table.selectionModel().selectedRows()}
-        if not selected:
-            return
-        for row in sorted(selected, reverse=True):
-            self.mod_manifest_table.removeRow(row)
-        self.mod_manifest_dirty = True
-        self._update_manifest_summary()
-
-    def _on_import_manifest(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "导入 Mod 清单", "", "JSON 清单 (*.json);;所有文件 (*.*)")
-        if not path:
-            return
-        try:
-            doc = load_mod_list(path)
-        except ValueError as exc:
-            QMessageBox.warning(self, "导入失败", str(exc))
-            return
-        self._populate_manifest_table(doc.mods)
-        self._save_mod_manifest(silent=True)
-        self.log_console.append(f"已导入 Mod 清单：{len(doc.mods)} 条 ← {path}", "ok")
-
-    def _on_adopt_installed(self) -> None:
-        if not self.installed_mods:
-            self._on_scan_mods()
-        if not self.installed_mods:
-            return
-        reqs = requirements_from_installed(self.installed_mods)
-        existing = self._collect_manifest_from_table()
-        if existing:
-            answer = QMessageBox.question(
-                self,
-                "替换常用清单",
-                f"当前常用清单有 {len(existing)} 条，是否用扫描到的 {len(reqs)} 个已安装 Mod 覆盖？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        self._populate_manifest_table(reqs)
-        self.mod_manifest_dirty = True
-        self._save_mod_manifest(silent=True)
-        self.log_console.append(f"已将 {len(reqs)} 个已安装 Mod 设为常用清单", "ok")
-
-    def _export_requirements(self, reqs: list[ModRequirement], *, json_mode: bool, prefix: str) -> None:
-        if not reqs:
-            QMessageBox.information(self, "没有可导出的内容", "清单为空，请先扫描已安装 Mod 或添加清单条目。")
-            return
-        game_version, spt_version = "", ""
-        if self.mod_dir.value() and self.mod_dir.value().is_dir():
-            info = detect_from_deployment(self.mod_dir.value())
-            game_version, spt_version = info.game, info.spt
-        doc = build_document(reqs, game_version=game_version, spt_version=spt_version)
-        docs_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or str(
-            Path.home()
-        )
-        safe_version = game_version or "current"
-        if json_mode:
-            default_path = str(Path(docs_dir) / f"{prefix}_{safe_version}.json")
-            path, _ = QFileDialog.getSaveFileName(self, "导出 Mod 清单", default_path, "JSON 清单 (*.json)")
-            if not path:
-                return
-            if not path.lower().endswith(".json"):
-                path += ".json"
-            try:
-                save_mod_list(path, doc)
-            except OSError as exc:
-                QMessageBox.warning(self, "导出失败", f"无法写入：{exc}")
-                return
-        else:
-            default_path = str(Path(docs_dir) / f"{prefix}_{safe_version}.txt")
-            path, _ = QFileDialog.getSaveFileName(
-                self, "导出 Mod 清单", default_path, "文本清单 (*.txt *.md)"
-            )
-            if not path:
-                return
-            if not path.lower().endswith((".txt", ".md")):
-                path += ".txt"
-            try:
-                Path(path).write_text(format_mod_list_text(doc), encoding="utf-8")
-            except OSError as exc:
-                QMessageBox.warning(self, "导出失败", f"无法写入：{exc}")
-                return
-        self.log_console.append(f"已导出 Mod 清单（{len(reqs)} 条）→ {path}", "ok")
-        QMessageBox.information(self, "导出成功", f"已导出 {len(reqs)} 条 Mod 到：\n{path}")
-
-    def _on_export_installed(self, json_mode: bool) -> None:
-        if not self.installed_mods:
-            self._on_scan_mods()
-        if not self.installed_mods:
-            QMessageBox.information(self, "没有可导出的内容", "未发现已安装的客户端/服务端 Mod。")
-            return
-        self._export_requirements(
-            requirements_from_installed(self.installed_mods), json_mode=json_mode, prefix="installed_mods"
-        )
-
-    def _on_export_manifest(self, json_mode: bool) -> None:
-        reqs = self._collect_manifest_from_table()
-        if not reqs:
-            QMessageBox.information(self, "清单为空", "请先添加或导入「我的常用 Mod 清单」。")
-            return
-        self._save_mod_manifest(silent=True)
-        self._export_requirements(reqs, json_mode=json_mode, prefix="mod_list")
-
-    def _format_found_versions(self, mods: list[InstalledMod]) -> str:
-        parts: list[str] = []
-        for side in ("client", "server"):
-            group = [m for m in mods if m.side == side]
-            if group:
-                versions = sorted({(m.version or "未知") for m in group})
-                parts.append(f"{SIDE_LABELS[side]} {'/'.join(versions)}")
-        return "；".join(parts) if parts else "—"
-
-    def _populate_check_table(self) -> None:
-        table = self.mod_check_table
-        table.setRowCount(0)
-        colors = {
-            "installed": "#34d399",
-            "missing": "#f87171",
-            "partial": "#fbbf24",
-            "version_mismatch": "#fb923c",
-        }
-        for res in self.mod_check_results:
-            req = res.requirement
-            status_text = STATUS_LABELS.get(res.status, res.status)
-            detail = res.message if res.message and res.message != status_text else ""
-            values = (
-                req.name,
-                SIDE_LABELS.get(normalize_side(req.side), "任意"),
-                req.version or "",
-                status_text,
-                self._format_found_versions(res.installed),
-                detail,
-            )
-            row = table.rowCount()
-            table.insertRow(row)
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if col in (1, 2, 3):
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if col == 3 and res.status in colors:
-                    item.setForeground(QBrush(QColor(colors[res.status])))
-                table.setItem(row, col, item)
-
-    def _on_check_manifest(self) -> None:
-        reqs = self._collect_manifest_from_table()
-        if not reqs:
-            QMessageBox.information(
-                self, "清单为空", "请先在「我的常用 Mod 清单」添加一行，或导入之前导出的 JSON 清单。"
-            )
-            return
-        path = self.mod_dir.value()
-        if not path or not path.is_dir():
-            QMessageBox.information(self, "请选择目录", "请先选择已部署的游戏版本目录。")
-            return
-        self._save_mod_manifest(silent=True)
-        mods = scan_installed_mods(path)
-        self.installed_mods = mods
-        self._populate_installed_table()
-        client_count = sum(1 for m in mods if m.side == "client")
-        self.mod_scan_summary.setText(
-            f"发现 {len(mods)} 个 Mod：客户端 {client_count} 个，服务端 {len(mods) - client_count} 个"
-        )
-        self.mod_check_results = check_requirements(reqs, mods)
-        self._populate_check_table()
-        summary = summarize_results(self.mod_check_results)
-        self.mod_check_summary.setText(
-            f"共 {summary['total']} 项：已安装 {summary['installed']} · 未安装 {summary['missing']} · "
-            f"部分缺失 {summary['partial']} · 版本不一致 {summary['version_mismatch']}"
-        )
-        level = "ok" if summary["missing"] == 0 and summary["partial"] == 0 else "warn"
-        self.log_console.append(
-            f"清单检查完成：已安装 {summary['installed']} / {summary['total']}，"
-            f"未安装 {summary['missing']}，部分缺失 {summary['partial']}，版本不一致 {summary['version_mismatch']}",
-            level,
-        )
-        self._update_sidebar_versions()
-
     # ---------------- 信号连接 ----------------
 
     def _connect_signals(self) -> None:
@@ -1995,19 +1444,6 @@ class MainWindow(QMainWindow):
         self.sidebar.nav_group.idClicked.connect(self._on_nav_id_clicked)
         self.fika_role_group.idClicked.connect(self._on_fika_role_changed)
         self.reconf_role_group.idClicked.connect(self._on_reconf_role_changed)
-        self.mod_dir.path_changed.connect(self._update_sidebar_versions)
-        self.mod_scan_btn.clicked.connect(self._on_scan_mods)
-        self.mod_export_installed_json_btn.clicked.connect(lambda: self._on_export_installed(True))
-        self.mod_export_installed_txt_btn.clicked.connect(lambda: self._on_export_installed(False))
-        self.mod_adopt_btn.clicked.connect(self._on_adopt_installed)
-        self.mod_add_row_btn.clicked.connect(self._on_add_mod_row)
-        self.mod_del_row_btn.clicked.connect(self._on_delete_mod_rows)
-        self.mod_import_btn.clicked.connect(self._on_import_manifest)
-        self.mod_save_btn.clicked.connect(self._on_save_manifest)
-        self.mod_export_manifest_json_btn.clicked.connect(lambda: self._on_export_manifest(True))
-        self.mod_export_manifest_txt_btn.clicked.connect(lambda: self._on_export_manifest(False))
-        self.mod_check_btn.clicked.connect(self._on_check_manifest)
-        self.mod_manifest_table.itemChanged.connect(self._on_manifest_item_changed)
         self.start_btn.clicked.connect(self._on_start)
         self.cancel_btn.clicked.connect(self._on_cancel)
         self.reconf_btn.clicked.connect(self._on_reconfigure)
@@ -2101,7 +1537,7 @@ class MainWindow(QMainWindow):
 
     def _on_nav_changed(self) -> None:
         key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "standalone")
-        index = {"standalone": 0, "fika": 1, "mods": 2, "environment": 3}.get(key, 0)
+        index = {"standalone": 0, "fika": 1, "environment": 2}.get(key, 0)
         self.pages.setCurrentIndex(index)
         self._update_start_button_state()
         self.start_btn.setText("单机部署" if index == 0 else "Fika 部署")
@@ -2453,11 +1889,8 @@ class MainWindow(QMainWindow):
     def _on_open_target(self) -> None:
         idx = self.pages.currentIndex()
         folder = None
-        if idx == 2:
-            folder = self.mod_dir.value()
-        else:
-            folder = self.reconf_target.value()
-        if not folder and idx != 2:
+        folder = self.reconf_target.value()
+        if not folder:
             pair = None
             pair_key = ""
             if idx == 0:
@@ -2513,7 +1946,6 @@ class MainWindow(QMainWindow):
             "fika_client": self.fika_client.text(),
             "reconf_target": self.reconf_target.text(),
             "reconf_ip": self.reconf_ip.text(),
-            "mod_dir": self.mod_dir.text(),
             "download_dir": str(self.download_dir),
             "opt_headless_host": self.opt_host.findChild(QCheckBox, "headless_host").isChecked(),
             "bootstrap_server_host": self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked(),
@@ -2541,7 +1973,7 @@ class MainWindow(QMainWindow):
             "server_host", "headless_host",
             "manager_host", "headless_dir_host",
             "c_client", "s_client", "t_client", "fika_client",
-            "reconf_target", "mod_dir",
+            "reconf_target",
         ):
             value = s.value(key)
             if isinstance(value, str) and hasattr(self, key):
@@ -2595,8 +2027,4 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._save_settings()
-        if not self._manifest_load_failed and (
-            self.mod_manifest_table.rowCount() > 0 or self.mod_manifest_path.is_file()
-        ):
-            self._save_mod_manifest(silent=True)
         super().closeEvent(event)
