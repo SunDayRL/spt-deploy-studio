@@ -562,6 +562,9 @@ class MainWindow(QMainWindow):
         self._load_settings()
         self._refresh_environment()
         self._on_nav_changed()
+        self.role_headless_btn.setChecked(True)
+        self.role_host_btn.setChecked(True)
+        self._on_fika_role_changed(1)
 
     # ---------------- UI 构建 ----------------
 
@@ -1123,7 +1126,7 @@ class MainWindow(QMainWindow):
             sub_row.addWidget(btn, 1)
         self.role_host_btn.setChecked(True)
         self.sub_role_card = sub_card
-        self.role_solo_btn.setChecked(True)
+        self.role_headless_btn.setChecked(True)
         header.addWidget(sub_card)
 
         # 服务端 IP 门槛：Fika + Headless 下必须先填服务端 IP，服务端/客户端两块才可操作
@@ -1992,11 +1995,6 @@ class MainWindow(QMainWindow):
             "start_server_standalone": self.opt_standalone.findChild(QCheckBox, "start_server_standalone").isChecked(),
             "start_server_solo": self.opt_solo.findChild(QCheckBox, "start_server_solo").isChecked(),
             "overwrite_solo": self.opt_solo.findChild(QCheckBox, "overwrite_solo").isChecked(),
-            "existing_standalone": self._using_existing_install("standalone"),
-            "existing_solo": self._using_existing_install("solo"),
-            "existing_host": self._using_existing_install("host"),
-            "existing_client": self._using_existing_install("client"),
-            "fika_role": 0 if self.role_solo_btn.isChecked() else (1 if self.role_host_btn.isChecked() else 2),
         }
         for key, value in pairs.items():
             s.setValue(key, value)
@@ -2032,27 +2030,17 @@ class MainWindow(QMainWindow):
             ("start_server_standalone", self.opt_standalone.findChild(QCheckBox, "start_server_standalone")),
             ("start_server_solo", self.opt_solo.findChild(QCheckBox, "start_server_solo")),
             ("overwrite_solo", self.opt_solo.findChild(QCheckBox, "overwrite_solo")),
-            ("existing_standalone", self.existing_checkboxes["standalone"]),
-            ("existing_solo", self.existing_checkboxes["solo"]),
-            ("existing_host", self.existing_checkboxes["host"]),
-            ("existing_client", self.existing_checkboxes["client"]),
         ):
             value = s.value(key)
             if value is not None and checkbox:
                 checkbox.setChecked(str(value).lower() in ("true", "1"))
+        for checkbox in self.existing_checkboxes.values():
+            if checkbox:
+                checkbox.setChecked(False)
         saved_download_dir = s.value("download_dir")
         if isinstance(saved_download_dir, str) and saved_download_dir:
             self.download_dir = Path(saved_download_dir)
             self.download_dir_card.line.setText(str(saved_download_dir))
-        role = s.value("fika_role")
-        if role is not None and int(role) in (0, 1, 2):
-            value = int(role)
-            if value == 0:
-                self.role_solo_btn.setChecked(True)
-            else:
-                self.role_headless_btn.setChecked(True)
-                (self.role_host_btn if value == 1 else self.role_client_btn).setChecked(True)
-            self._on_fika_role_changed(value)
         self._update_resolved_labels()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]

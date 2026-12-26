@@ -160,6 +160,20 @@ QPushButton#segBtn:checked {
     border: 1px solid #4b8dff;
     color: #ffffff;
 }
+QPushButton#segBtn:disabled,
+QPushButton#segBtn:checked:disabled {
+    background: #121a28;
+    border: 1px solid #202b3d;
+    color: #46546b;
+}
+QPushButton#secondary:disabled { background: #121a28; border-color: #202b3d; color: #46546b; }
+QFrame#card:disabled { background: #0d1420; border-color: #1b2537; }
+QLabel:disabled { color: #46546b; }
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {
+    background: #111827;
+    color: #46546b;
+    border-color: #1f2a3d;
+}
 
 QPushButton#nav {
     background: transparent;
@@ -237,6 +251,9 @@ QCheckBox::indicator:checked {
     border-color: #60a5fa;
 }
 QCheckBox::indicator:hover { border-color: #6383b8; }
+QCheckBox:disabled { color: #46546b; }
+QCheckBox::indicator:disabled { background: #0d1320; border-color: #253147; }
+QCheckBox::indicator:disabled:checked { background: #263754; border-color: #324668; }
 
 QProgressBar {
     background: #1a2436;
