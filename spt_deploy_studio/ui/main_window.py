@@ -1482,7 +1482,7 @@ class MainWindow(QMainWindow):
     def _build_mod_page(self) -> None:
         p, lay = self._make_page(
             "Mod 清单",
-            "不自动下载 Mod：维护你喜欢的 Mod 清单，在任意已部署版本中检查是否已安装，并导出清单方便换版本时逐项核对。",
+            "不自动下载 Mod：维护你喜欢的 Mod 清单，在任意已部署版本中检查是否已安装，并导出清单方便换版本时逐项核对。扫描默认忽略离线版自带的 SPTushonka / BepInEx / Fika 组件，只列出你自己安装的第三方 Mod。",
         )
 
         def make_btn(text: str, tooltip: str = "") -> QPushButton:
@@ -1662,25 +1662,33 @@ class MainWindow(QMainWindow):
             return []
         try:
             mods = scan_installed_mods(path)
+            builtin_count = max(
+                0, len(scan_installed_mods(path, include_builtin=True)) - len(mods)
+            )
         except Exception as exc:  # 防御异常目录
             QMessageBox.warning(self, "扫描失败", f"扫描 Mod 时出错：{exc}")
             return []
         self.installed_mods = mods
         self._populate_installed_table()
+        builtin_note = f"（已自动忽略 {builtin_count} 个离线版自带组件）" if builtin_count else ""
         client_count = sum(1 for m in mods if m.side == "client")
         server_count = len(mods) - client_count
         if mods:
             self.mod_scan_summary.setText(
-                f"发现 {len(mods)} 个 Mod：客户端 {client_count} 个，服务端 {server_count} 个"
+                f"发现 {len(mods)} 个 Mod：客户端 {client_count} 个，服务端 {server_count} 个{builtin_note}"
             )
             self.log_console.append(
-                f"扫描完成：{path} → 客户端 {client_count} 个，服务端 {server_count} 个", "ok"
+                f"扫描完成：{path} → 客户端 {client_count} 个，服务端 {server_count} 个{builtin_note}",
+                "ok",
             )
         else:
             self.mod_scan_summary.setText(
-                "未发现 Mod（请确认选中的是解压后的版本目录，包含 BepInEx\\plugins 或 SPT\\user\\mods）"
+                "未发现第三方 Mod" + builtin_note
+                + "（离线版自带的 SPTushonka / BepInEx / Fika 组件已自动过滤，不属于你安装的 Mod）"
             )
-            self.log_console.append(f"未在 {path} 发现客户端/服务端 Mod", "warn")
+            self.log_console.append(
+                f"未在 {path} 发现第三方 Mod{builtin_note}（内置组件已自动忽略）", "info"
+            )
         self._update_sidebar_versions()
         return mods
 

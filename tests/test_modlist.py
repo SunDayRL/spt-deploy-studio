@@ -13,6 +13,7 @@ from spt_deploy_studio.core.modlist import (
     build_document,
     check_requirements,
     format_mod_list_text,
+    is_builtin_component,
     load_mod_list,
     normalize_side,
     requirements_from_installed,
@@ -23,6 +24,9 @@ from spt_deploy_studio.core.modlist import (
 
 
 def _fixture_install(root: Path) -> None:
+    builtin = root / "BepInEx" / "plugins" / "sptushonka"
+    builtin.mkdir(parents=True)
+    (builtin / "SPTushonka.Core.dll").write_text("demo-dll", encoding="utf-8")
     client = root / "BepInEx" / "plugins" / "fika"
     client.mkdir(parents=True)
     (client / "Fika.Core.dll").write_text("demo-dll", encoding="utf-8")
@@ -47,13 +51,62 @@ def test_scan_installed_mods(tmp_path: Path) -> None:
     _fixture_install(tmp_path)
     mods = scan_installed_mods(tmp_path)
     by_key = {(m.name, m.side): m for m in mods}
-    assert ("Fika.Core", "client") in by_key
-    assert ("Fika.Headless", "client") in by_key
+    # 离线版 / SPT / Fika 自带组件不算用户安装的第三方 Mod
+    assert ("SPTushonka.Core", "client") not in by_key
+    assert ("Fika.Core", "client") not in by_key
+    assert ("Fika.Headless", "client") not in by_key
+    assert ("Fika", "server") not in by_key
     assert ("SAIN", "client") in by_key
     assert by_key[("SomeMod", "server")].version == "1.2.3"
-    assert by_key[("Fika", "server")].version == "2.4.1"
-    assert by_key[("Fika", "server")].aliases == ["Fika-server"]
     assert scan_installed_mods(tmp_path / "missing") == []
+
+    all_mods = scan_installed_mods(tmp_path, include_builtin=True)
+    all_keys = {(m.name, m.side) for m in all_mods}
+    assert ("SPTushonka.Core", "client") in all_keys
+    assert ("Fika.Core", "client") in all_keys
+    assert ("Fika", "server") in all_keys
+
+
+def test_scan_excludes_offline_builtins_only(tmp_path: Path) -> None:
+    """只装离线版自带组件时，扫描结果为空；用户装了第三方 Mod 才出现。"""
+    builtin = tmp_path / "BepInEx" / "plugins" / "sptushonka"
+    builtin.mkdir(parents=True)
+    for name in (
+        "SPTushonka.Common.dll",
+        "SPTushonka.Core.dll",
+        "SPTushonka.Custom.dll",
+        "SPTushonka.Debugging.dll",
+        "SPTushonka.Reflection.dll",
+        "SPTushonka.SinglePlayer.dll",
+    ):
+        (builtin / name).write_text("demo", encoding="utf-8")
+    fika = tmp_path / "BepInEx" / "plugins" / "Fika"
+    fika.mkdir(parents=True)
+    (fika / "Fika.Core.dll").write_text("demo", encoding="utf-8")
+    (tmp_path / "BepInEx" / "plugins" / "0Harmony.dll").write_text("demo", encoding="utf-8")
+    (tmp_path / "BepInEx" / "plugins" / "ConfigurationManager.dll").write_text("demo", encoding="utf-8")
+    srv = tmp_path / "SPT" / "user" / "mods" / "fika-server"
+    srv.mkdir(parents=True)
+    (srv / "package.json").write_text(json.dumps({"name": "Fika", "version": "3.0.0"}), encoding="utf-8")
+
+    assert scan_installed_mods(tmp_path) == []
+    assert len(scan_installed_mods(tmp_path, include_builtin=True)) == 10
+
+    user_mod = tmp_path / "BepInEx" / "plugins" / "SAIN"
+    user_mod.mkdir(parents=True)
+    (user_mod / "SAIN.dll").write_text("demo", encoding="utf-8")
+    assert [m.name for m in scan_installed_mods(tmp_path)] == ["SAIN"]
+
+
+def test_is_builtin_component_rules() -> None:
+    assert is_builtin_component("SPTushonka.Core.dll", side="client", rel_parts=("sptushonka",))
+    assert is_builtin_component("Fika.Core.dll", side="client", rel_parts=("fika",))
+    assert is_builtin_component("0Harmony.dll", side="client")
+    assert is_builtin_component("ConfigurationManager.dll", side="client")
+    assert is_builtin_component("fika-server", side="server")
+    assert is_builtin_component("Fika", side="server")
+    assert not is_builtin_component("SAIN.dll", side="client", rel_parts=("SAIN",))
+    assert not is_builtin_component("SomeMod", side="server")
 
 
 def test_scan_server_mods_in_runtime_layout(tmp_path: Path) -> None:
@@ -81,23 +134,23 @@ def test_check_requirements_statuses(tmp_path: Path) -> None:
     results = check_requirements(reqs, installed)
     statuses = [r.status for r in results]
     assert statuses == [
-        "installed",
-        "installed",
+        "missing",
+        "missing",
         "installed",
         "missing",
         "missing",
         "partial",
         "version_mismatch",
         "installed",
-        "installed",
+        "missing",
     ]
     # 版本不符时应给出已装版本
     mismatch = results[6]
     assert "1.2.3" in mismatch.message and "9.9.9" in mismatch.message
     summary = summarize_results(results)
     assert summary["total"] == 9
-    assert summary["installed"] == 5
-    assert summary["missing"] == 2
+    assert summary["installed"] == 2
+    assert summary["missing"] == 5
     assert summary["partial"] == 1
     assert summary["version_mismatch"] == 1
 
@@ -125,6 +178,7 @@ def test_requirements_from_installed_roundtrip(tmp_path: Path) -> None:
     reqs = requirements_from_installed(installed)
     assert {r.side for r in reqs} == {"client", "server"}
     assert any(r.name == "SomeMod" and r.version == "1.2.3" and r.note for r in reqs)
+    assert not any("Fika" in r.name or "SPTushonka" in r.name for r in reqs)
 
     doc = build_document(reqs, game_version="1.3.5.1.48982", spt_version="5.0.0")
     json_path = tmp_path / "mod_list.json"

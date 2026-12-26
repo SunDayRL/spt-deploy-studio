@@ -49,6 +49,59 @@ _SIDE_ALIASES = {
 
 _SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".idea", ".venv"}
 
+# 离线版 / SPT / Fika 官方自带的基础组件：不是用户自己安装的第三方 Mod，默认不扫描。
+# 目录名（小写）：这些目录里的 DLL 一律视为内置组件
+_BUILTIN_PLUGIN_DIRS = {
+    "sptushonka",
+    "fika",
+    "bepinex",
+    "il2cppinterop",
+    "com.bepis.bepinex.configurationmanager",
+}
+# DLL 文件名（小写）：即使在 plugins 根目录也视为内置组件
+_BUILTIN_DLL_STEMS = {
+    "0harmony",
+    "harmony",
+    "configurationmanager",
+    "bepinex.core",
+    "bepinex.unity.il2cpp",
+    "bepinex.unity.common",
+    "bepinex.preloader.core",
+    "il2cppinterop.runtime",
+    "il2cppinterop.generator",
+    "il2cppinterop.harmonsupport",
+}
+# 内置组件前缀（小写）：SPTushonka.* / Fika.* / SPT.* 等官方 DLL
+_BUILTIN_DLL_PREFIXES = ("sptushonka.", "fika.", "spt.", "bepinex.", "il2cppinterop.", "monomod.")
+# 服务端内置 Mod 目录名 / package.json name（小写）
+_BUILTIN_SERVER_MOD_NAMES = {
+    "fika",
+    "fika-server",
+    "spt",
+    "spt-server",
+    "sptushonka",
+    "sptushonka-server",
+}
+_BUILTIN_SERVER_MOD_PREFIXES = ("sptushonka", "fika-")
+
+
+def is_builtin_component(name: str, *, side: str, rel_parts: Iterable[str] = ()) -> bool:
+    """判断一个客户端 DLL 或服务端 Mod 是否属于离线版 / SPT / Fika 自带组件。"""
+    key = _norm_name(name)
+    lower = name.lower()
+    if side == "client":
+        parts = [p.lower() for p in rel_parts]
+        if any(p in _BUILTIN_PLUGIN_DIRS for p in parts):
+            return True
+        stem = Path(lower).stem if lower.endswith(".dll") else lower
+        if stem in _BUILTIN_DLL_STEMS or key in {_norm_name(x) for x in _BUILTIN_DLL_STEMS}:
+            return True
+        return any(stem.startswith(p) or key.startswith(_norm_name(p)) for p in _BUILTIN_DLL_PREFIXES)
+    norm = key or lower
+    if norm in {_norm_name(x) for x in _BUILTIN_SERVER_MOD_NAMES}:
+        return True
+    return any(norm.startswith(_norm_name(p)) for p in _BUILTIN_SERVER_MOD_PREFIXES)
+
 
 @dataclass
 class InstalledMod:
@@ -140,8 +193,13 @@ def _find_file_ci(directory: Path, filename: str) -> Path | None:
 # ---------------------------------------------------------------- 扫描
 
 
-def scan_installed_mods(root: Path) -> list[InstalledMod]:
-    """扫描部署目录下的客户端插件与服务端 Mod。"""
+def scan_installed_mods(root: Path, *, include_builtin: bool = False) -> list[InstalledMod]:
+    """扫描部署目录下的客户端插件与服务端 Mod。
+
+    默认排除离线版 / SPT / Fika 自带的基础组件（SPTushonka.*、Fika.Core.dll、
+    BepInEx 核心、fika-server 等），只返回用户自己安装的第三方 Mod；
+    传入 include_builtin=True 可返回包含内置组件的完整列表。
+    """
     root = Path(root)
     if not root.is_dir():
         return []
@@ -150,7 +208,10 @@ def scan_installed_mods(root: Path) -> list[InstalledMod]:
     plugins_dir = _resolve_dir_ci(root, ("BepInEx", "plugins"))
     if plugins_dir is not None:
         for dll in sorted(plugins_dir.rglob("*.dll")):
-            if any(part.lower() in _SKIP_DIRS for part in dll.relative_to(plugins_dir).parts[:-1]):
+            rel_parts = dll.relative_to(plugins_dir).parts[:-1]
+            if any(part.lower() in _SKIP_DIRS for part in rel_parts):
+                continue
+            if not include_builtin and is_builtin_component(dll.name, side="client", rel_parts=rel_parts):
                 continue
             try:
                 rel = dll.relative_to(root).as_posix()
@@ -207,6 +268,11 @@ def scan_installed_mods(root: Path) -> list[InstalledMod]:
                             break
             except (ValueError, OSError):
                 pass
+            if not include_builtin and (
+                is_builtin_component(name, side="server")
+                or is_builtin_component(current.name, side="server")
+            ):
+                continue
             installed.append(
                 InstalledMod(
                     name=name,
