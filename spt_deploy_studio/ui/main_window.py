@@ -631,6 +631,9 @@ class MainWindow(QMainWindow):
         if key == "standalone":
             archive_cards = (self.c_standalone, self.s_standalone)
             target, dir_title, normal_title = self.t_standalone, "已有 SPT 游戏目录", "基础部署目录"
+        elif key == "solo":
+            archive_cards = (self.c_solo, self.s_solo)
+            target, dir_title, normal_title = self.t_solo, "已有 SPT 游戏目录", "基础部署目录"
         elif key == "host":
             archive_cards = (self.c_host, self.s_host)
             target, dir_title, normal_title = self.t_host, "已有 SPT 游戏目录", "基础部署目录"
@@ -662,12 +665,17 @@ class MainWindow(QMainWindow):
         fika_enabled: bool | None = None
         plug = server = None
         if idx == 0:
-            fika_enabled = self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked()
             client, server = self.c_standalone.value(), self.s_standalone.value()
-            plug = self.fika_standalone.value() if fika_enabled else None
-            fika_server = self.server_standalone.value() if fika_enabled else None
+            plug = fika_server = None
+            fika_enabled = False
             base = self.t_standalone.value()
         elif idx == 1 and self.fika_subpages.currentIndex() == 0:
+            client, server = self.c_solo.value(), self.s_solo.value()
+            plug = self.fika_standalone.value()
+            fika_server = self.server_standalone.value()
+            base = self.t_solo.value()
+            fika_enabled = True
+        elif idx == 1 and self.fika_subpages.currentIndex() == 1:
             client, server, plug = self.c_host.value(), self.s_host.value(), self.fika_host.value()
             fika_server = self.server_host.value()
             base = self.t_host.value()
@@ -681,7 +689,10 @@ class MainWindow(QMainWindow):
             client = server = plug = fika_server = None
             base = self.reconf_target.value()
 
-        current_key = {0: "standalone", 1: "host" if self.fika_subpages.currentIndex() == 0 else "client"}.get(idx)
+        current_key = {
+            0: "standalone",
+            1: {0: "solo", 1: "host", 2: "client"}.get(self.fika_subpages.currentIndex()),
+        }.get(idx)
         using_existing = bool(
             current_key
             and self.existing_checkboxes.get(current_key)
@@ -996,9 +1007,70 @@ class MainWindow(QMainWindow):
             ARTICLE_INSTALL_URL,
             "查看 48982 安装帖",
         ))
+        lay.addStretch(1)
+        self.pages.addWidget(p)
+
+        # ---------- Fika 部署（单机 Fika 作为服务器 / Fika + Headless / 客户端） ----------
+        p, lay = self._make_page(
+            "Fika 部署",
+            "先选择「单机 Fika 作为服务器」「Fika + Headless 部署」或「客户端部署 · PC B」，三类配置互不混淆。",
+        )
+        seg_card = QFrame()
+        seg_card.setObjectName("card")
+        seg_row = QHBoxLayout(seg_card)
+        seg_row.setContentsMargins(12, 10, 12, 10)
+        seg_row.setSpacing(10)
+        self.fika_role_group = QButtonGroup(self)
+        self.fika_role_group.setExclusive(True)
+        self.role_solo_btn = QPushButton("单机 Fika 作为服务器")
+        self.role_host_btn = QPushButton("Fika + Headless 部署")
+        self.role_client_btn = QPushButton("客户端部署 · PC B")
+        self.role_solo_btn.setToolTip(TOOLTIP_RECONF_HOST)
+        self.role_host_btn.setToolTip(TOOLTIP_FIKA_HOST)
+        self.role_client_btn.setToolTip(TOOLTIP_FIKA_CLIENT)
+        for btn in (self.role_solo_btn, self.role_host_btn, self.role_client_btn):
+            btn.setObjectName("segBtn")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.fika_role_group.addButton(btn)
+            seg_row.addWidget(btn)
+        seg_row.addStretch(1)
+        self.role_solo_btn.setChecked(True)
+        lay.addWidget(seg_card)
+
+        self.fika_subpages = QStackedWidget()
+        lay.addWidget(self.fika_subpages, 1)
+
+        # ---- 子页 0：单机 Fika 作为服务器（本机同时是服务端与游戏客户端，不启用 Headless） ----
+        p_solo, lay_solo = self._make_subpage()
+        self.source_solo = self._options_card([
+            ("existing_solo", "使用已经解压好的 SPT 游戏目录（含客户端与服务端；直接部署 Fika，不再解压）", False),
+        ])
+        lay_solo.addWidget(self.source_solo)
+        self._section(lay_solo, "归档文件与目录")
+        self.c_solo = FieldCard("游戏客户端压缩包", file_filter=ARCHIVE_FILTER, extra_button=("获取", self._game_fetch_button("c_solo", "client")))
+        self.s_solo = FieldCard("SPT 服务端压缩包", file_filter=ARCHIVE_FILTER, extra_button=("获取", self._game_fetch_button("s_solo", "server")))
+        self.t_solo = FieldCard("基础部署目录", "纯英文路径，建议 SSD，预留 ≥ 120GB；实际部署到其下的版本子目录", kind="dir", placeholder="如 E:\\EFT")
+        lay_solo.addWidget(self.c_solo)
+        lay_solo.addWidget(self.s_solo)
+        self._add_target_card(lay_solo, "solo", self.t_solo)
+        self.opt_solo = self._options_card([
+            ("overwrite_solo", "覆盖已存在文件（自动备份配置）", True),
+            ("start_server_solo", "部署完成后启动 SPT.Server.exe", False),
+        ])
+        lay_solo.addWidget(self.opt_solo)
+        lay_solo.addWidget(self._info_card(
+            "单机 Fika 服务器启动顺序",
+            "① 运行 SPT_Runtime\\SPT.Server.exe → ② 等待 Server has started → ③ 运行 SPT.Launcher.exe。\n"
+            "默认服务端 IP 为 127.0.0.1；若 Headless 无法识别，可在「Fika + Headless 部署」页填服务端局域网 IP（三处 Fika IP 会统一设置）。"
+            "其他电脑连接时，在 SPT.Launcher 点「添加服务器」填入 服务端IP:6969。",
+            ARTICLE_INSTALL_URL,
+            "查看 48982 安装帖",
+        ))
+        # 以下 Fika 控件块从原单机页迁移至此，保留对象名以复用现有联动逻辑
         self._section(lay, "单机版 Fika 配置（可选 · 本地 Headless）")
         self.opt_fika_standalone = self._options_card([
-            ("fika_local_standalone", "启用单机版 Fika 配置", False),
+            ("fika_local_standalone", "启用单机 Fika（本机同时作为服务端与游戏客户端）", True),
             ("local_headless_standalone", "准备本地 Headless（官方支持有限，建议 64GB 内存）", False),
         ])
         self.fika_standalone = FieldCard(
@@ -1040,44 +1112,15 @@ class MainWindow(QMainWindow):
         self.pair_standalone = QLabel("选择 Plugin 与 Server 后自动校验版本对应")
         self.pair_standalone.setObjectName("hint")
         self._fika_pair_labels.append(self.pair_standalone)
-        lay.addWidget(self.opt_fika_standalone)
-        lay.addWidget(self.fika_standalone)
-        lay.addWidget(self.server_standalone)
-        lay.addWidget(self.headless_standalone)
-        lay.addWidget(self.manager_standalone)
-        lay.addWidget(self.headless_dir_standalone)
-        lay.addWidget(self.pair_standalone)
-        lay.addStretch(1)
-        self.pages.addWidget(p)
-
-        # ---------- Fika 部署（服务端 / 客户端分段切换） ----------
-        p, lay = self._make_page(
-            "Fika 部署",
-            "同一个 Fika 配置入口：先选择「服务端部署」或「客户端部署」，两类配置互不混淆。",
-        )
-        seg_card = QFrame()
-        seg_card.setObjectName("card")
-        seg_row = QHBoxLayout(seg_card)
-        seg_row.setContentsMargins(12, 10, 12, 10)
-        seg_row.setSpacing(10)
-        self.fika_role_group = QButtonGroup(self)
-        self.fika_role_group.setExclusive(True)
-        self.role_host_btn = QPushButton("服务端部署 · PC A（含 Headless）")
-        self.role_client_btn = QPushButton("客户端部署 · PC B")
-        self.role_host_btn.setToolTip(TOOLTIP_FIKA_HOST)
-        self.role_client_btn.setToolTip(TOOLTIP_FIKA_CLIENT)
-        for btn in (self.role_host_btn, self.role_client_btn):
-            btn.setObjectName("segBtn")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.fika_role_group.addButton(btn)
-            seg_row.addWidget(btn)
-        seg_row.addStretch(1)
-        self.role_host_btn.setChecked(True)
-        lay.addWidget(seg_card)
-
-        self.fika_subpages = QStackedWidget()
-        lay.addWidget(self.fika_subpages, 1)
+        lay_solo.addWidget(self.opt_fika_standalone)
+        lay_solo.addWidget(self.fika_standalone)
+        lay_solo.addWidget(self.server_standalone)
+        lay_solo.addWidget(self.headless_standalone)
+        lay_solo.addWidget(self.manager_standalone)
+        lay_solo.addWidget(self.headless_dir_standalone)
+        lay_solo.addWidget(self.pair_standalone)
+        lay_solo.addStretch(1)
+        self.fika_subpages.addWidget(p_solo)
 
         # ---- 子页 1：Fika 服务端 + Headless ----
         p_host, lay = self._make_subpage()
@@ -1243,20 +1286,6 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.s_client)
         self._add_target_card(lay, "client", self.t_client)
 
-        self._section(lay, "局域网版 · 客户端配置（不启用 Headless）")
-        remote_card = QFrame()
-        remote_card.setObjectName("card")
-        r_row = QHBoxLayout(remote_card)
-        r_row.setContentsMargins(16, 12, 16, 12)
-        r_row.setSpacing(12)
-        r_hint = QLabel("客户端无需设置 IP 与端口：启动 SPT.Launcher.exe 后点「添加服务器」，"
-                        "填入服务端 IP:端口（如 192.168.1.45:6969）即可；只需与主机 Fika.Core.dll 版本一致")
-        r_hint.setObjectName("hint")
-        r_hint.setWordWrap(True)
-        r_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        r_row.addWidget(r_hint, 1)
-        lay.addWidget(remote_card)
-
         self._section(lay, "Fika 客户端组件（联机必需 · 与 PC A 同版本）")
         self.fika_client = FieldCard(
             "Fika Plugin · 客户端插件 zip（联机必需）",
@@ -1390,6 +1419,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(p)
         self.existing_checkboxes = {
             "standalone": self.source_standalone.findChild(QCheckBox, "existing_standalone"),
+            "solo": self.source_solo.findChild(QCheckBox, "existing_solo"),
             "host": self.source_host.findChild(QCheckBox, "existing_host"),
             "client": self.source_client.findChild(QCheckBox, "existing_client"),
         }
@@ -1414,9 +1444,11 @@ class MainWindow(QMainWindow):
         self.reconf_ip.setPlaceholderText("如 192.168.1.45")
         for card in (
             self.t_standalone, self.c_standalone,
+            self.t_solo, self.c_solo,
             self.t_host, self.c_host,
             self.t_client, self.c_client,
             self.s_standalone, self.fika_standalone,
+            self.s_solo,
             self.s_host, self.fika_host,
             self.s_client, self.fika_client,
             self.server_standalone, self.headless_standalone,
@@ -1458,8 +1490,10 @@ class MainWindow(QMainWindow):
         self._on_nav_changed()
 
     def _on_fika_role_changed(self, _id: int) -> None:
-        self.fika_subpages.setCurrentIndex(0 if self.role_host_btn.isChecked() else 1)
+        idx = 0 if self.role_solo_btn.isChecked() else (1 if self.role_host_btn.isChecked() else 2)
+        self.fika_subpages.setCurrentIndex(idx)
         self._update_sidebar_versions()
+        self._update_resolved_labels()
 
     def _refresh_action_controls(self) -> None:
         """部署页显示进度/步骤；Mod 清单与环境页释放空间，不显示部署控件。"""
@@ -1514,7 +1548,8 @@ class MainWindow(QMainWindow):
     def _collect_config(self, *, reconfigure: bool = False) -> DeployConfig:
         idx = self.pages.currentIndex()
         if idx == 1:
-            mode = Mode.FIKA_HOST if self.fika_subpages.currentIndex() == 0 else Mode.FIKA_CLIENT
+            sub = self.fika_subpages.currentIndex()
+            mode = (Mode.STANDALONE, Mode.FIKA_HOST, Mode.FIKA_CLIENT)[sub]
         else:
             mode = Mode.STANDALONE
         if reconfigure:
@@ -1529,20 +1564,26 @@ class MainWindow(QMainWindow):
 
         cfg = DeployConfig(mode=mode, port=DEFAULT_PORT)
         if mode == Mode.STANDALONE:
-            cfg.existing_install = self._using_existing_install("standalone")
+            solo = idx == 1  # Fika 页的「单机 Fika 作为服务器」
+            key = "solo" if solo else "standalone"
+            cfg.existing_install = self._using_existing_install(key)
             if not cfg.existing_install:
-                cfg.client_archive = self.c_standalone.value()
-                cfg.server_archive = self.s_standalone.value()
-            cfg.target_dir = self.t_standalone.value()
-            cfg.start_server_after = self.opt_standalone.findChild(QCheckBox, "start_server_standalone").isChecked()
-            cfg.overwrite = self.opt_standalone.findChild(QCheckBox, "overwrite_standalone").isChecked()
-            cfg.fika_local = self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked()
+                cfg.client_archive = (self.c_solo if solo else self.c_standalone).value()
+                cfg.server_archive = (self.s_solo if solo else self.s_standalone).value()
+            cfg.target_dir = (self.t_solo if solo else self.t_standalone).value()
+            opt = self.opt_solo if solo else self.opt_standalone
+            cfg.start_server_after = opt.findChild(QCheckBox, "start_server_solo" if solo else "start_server_standalone").isChecked()
+            cfg.overwrite = opt.findChild(QCheckBox, "overwrite_solo" if solo else "overwrite_standalone").isChecked()
+            cfg.fika_local = solo or self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked()
             cfg.local_headless = self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone").isChecked()
             cfg.headless_dir = self.headless_dir_standalone.value() if cfg.local_headless else None
-            cfg.fika_plug = self.fika_standalone.value()
-            cfg.fika_server = self.server_standalone.value()
-            cfg.fika_headless = self.headless_standalone.value()
-            cfg.fika_manager = self.manager_standalone.value()
+            if solo:
+                cfg.fika_plug = self.fika_standalone.value()
+                cfg.fika_server = self.server_standalone.value()
+                cfg.fika_headless = self.headless_standalone.value()
+                cfg.fika_manager = self.manager_standalone.value()
+            else:
+                cfg.fika_plug = cfg.fika_server = cfg.fika_headless = cfg.fika_manager = None
         elif mode == Mode.FIKA_HOST:
             cfg.existing_install = self._using_existing_install("host")
             if not cfg.existing_install:
@@ -1834,6 +1875,9 @@ class MainWindow(QMainWindow):
             "c_standalone": self.c_standalone.text(),
             "s_standalone": self.s_standalone.text(),
             "t_standalone": self.t_standalone.text(),
+            "c_solo": self.c_solo.text(),
+            "s_solo": self.s_solo.text(),
+            "t_solo": self.t_solo.text(),
             "fika_standalone": self.fika_standalone.text(),
             "server_standalone": self.server_standalone.text(),
             "headless_standalone": self.headless_standalone.text(),
@@ -1861,12 +1905,15 @@ class MainWindow(QMainWindow):
             "bootstrap_server_host": self.opt_host.findChild(QCheckBox, "bootstrap_server_host").isChecked(),
             "firewall_host": self.opt_host.findChild(QCheckBox, "firewall_host").isChecked(),
             "start_server_standalone": self.opt_standalone.findChild(QCheckBox, "start_server_standalone").isChecked(),
+            "start_server_solo": self.opt_solo.findChild(QCheckBox, "start_server_solo").isChecked(),
+            "overwrite_solo": self.opt_solo.findChild(QCheckBox, "overwrite_solo").isChecked(),
             "fika_local_standalone": self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked(),
             "local_headless_standalone": self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone").isChecked(),
             "existing_standalone": self._using_existing_install("standalone"),
+            "existing_solo": self._using_existing_install("solo"),
             "existing_host": self._using_existing_install("host"),
             "existing_client": self._using_existing_install("client"),
-            "fika_role": 0 if self.role_host_btn.isChecked() else 1,
+            "fika_role": 0 if self.role_solo_btn.isChecked() else (1 if self.role_host_btn.isChecked() else 2),
         }
         for key, value in pairs.items():
             s.setValue(key, value)
@@ -1875,6 +1922,7 @@ class MainWindow(QMainWindow):
         s = self.settings
         for key in (
             "c_standalone", "s_standalone", "t_standalone",
+            "c_solo", "s_solo", "t_solo",
             "fika_standalone",
             "server_standalone", "headless_standalone",
             "manager_standalone", "headless_dir_standalone",
@@ -1900,9 +1948,12 @@ class MainWindow(QMainWindow):
             ("bootstrap_server_host", self.opt_host.findChild(QCheckBox, "bootstrap_server_host")),
             ("firewall_host", self.opt_host.findChild(QCheckBox, "firewall_host")),
             ("start_server_standalone", self.opt_standalone.findChild(QCheckBox, "start_server_standalone")),
+            ("start_server_solo", self.opt_solo.findChild(QCheckBox, "start_server_solo")),
+            ("overwrite_solo", self.opt_solo.findChild(QCheckBox, "overwrite_solo")),
             ("fika_local_standalone", self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone")),
             ("local_headless_standalone", self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone")),
             ("existing_standalone", self.existing_checkboxes["standalone"]),
+            ("existing_solo", self.existing_checkboxes["solo"]),
             ("existing_host", self.existing_checkboxes["host"]),
             ("existing_client", self.existing_checkboxes["client"]),
         ):
@@ -1917,8 +1968,8 @@ class MainWindow(QMainWindow):
         if isinstance(saved_ip, str) and saved_ip:
             self.ip_host.setEditText(saved_ip)
         role = s.value("fika_role")
-        if role is not None and int(role) in (0, 1):
-            (self.role_host_btn if int(role) == 0 else self.role_client_btn).setChecked(True)
+        if role is not None and int(role) in (0, 1, 2):
+            (self.role_solo_btn, self.role_host_btn, self.role_client_btn)[int(role)].setChecked(True)
             self._on_fika_role_changed(int(role))
         self._update_resolved_labels()
 
