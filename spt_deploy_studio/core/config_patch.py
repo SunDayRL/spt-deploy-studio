@@ -498,8 +498,6 @@ _DETACH_REL = (
     "SPT/user/mods/fika-server/assets/configs/fika.jsonc",
     HEADLESS_CONFIG_FILE,
     "SPT/user/launcher/config.json",
-    "SPT_Runtime/SPT_Data/Server/configs/http.json",
-    "SPT_Runtime/SPT_Data/Server/database/server.json",
 )
 
 
