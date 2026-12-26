@@ -91,6 +91,46 @@ class _ContentScrollArea(QScrollArea):
         if widget is not None:
             widget.setFixedWidth(self.viewport().width())
 
+    def sync_content_height(self) -> None:
+        widget = self.widget()
+        if not isinstance(widget, QStackedWidget):
+            return
+        current = widget.currentWidget()
+        if current is None or current.layout() is None:
+            return
+        width = self.viewport().width()
+        widget.setFixedWidth(width)
+        # 直接累加当前页可见项的实际内容高度，避免 QStackedWidget 记住最高页/旧几何高度
+        lay = current.layout()
+        total = 0
+        visible = 0
+        for i in range(lay.count()):
+            item = lay.itemAt(i)
+            child = item.widget()
+            if child is not None:
+                if not child.isVisible():
+                    continue
+                total += child.sizeHint().height()
+                visible += 1
+            elif item.layout() is not None:
+                total += item.layout().sizeHint().height()
+                visible += 1
+        m = lay.contentsMargins()
+        total += m.top() + m.bottom() + max(0, visible - 1) * lay.spacing()
+        widget.setFixedHeight(max(1, total))
+
+
+class _CurrentPageStackedWidget(QStackedWidget):
+    """只按当前页报告 sizeHint，避免切到短页时仍保留最高页的高度导致大片空白。"""
+
+    def sizeHint(self):  # type: ignore[override]
+        current = self.currentWidget()
+        return current.sizeHint() if current is not None else super().sizeHint()
+
+    def minimumSizeHint(self):  # type: ignore[override]
+        current = self.currentWidget()
+        return current.minimumSizeHint() if current is not None else super().minimumSizeHint()
+
 # 悬停提示：UI 文案/布局不变，仅解释“服务端/客户端”在这套 Fika 部署里的实际含义
 TOOLTIP_FIKA_HOST = (
     "服务端（PC A）= 专门负责开房间、托管战局的电脑。\n"
@@ -558,10 +598,11 @@ class MainWindow(QMainWindow):
         main_row.setSpacing(14)
         c_layout.addLayout(main_row, 1)
 
-        self.pages = QStackedWidget()
+        self.pages = _CurrentPageStackedWidget()
         self.pages.setMinimumWidth(0)
         self.pages.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         scroll = _ContentScrollArea()
+        self.scroll_area = scroll
         scroll.setMinimumWidth(0)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -979,7 +1020,7 @@ class MainWindow(QMainWindow):
         self.existing_checkboxes: dict[str, QCheckBox] = {}
 
         # ---------- 单机 / 本地 Fika ----------
-        p, lay = self._make_page("单机离线版部署", "纯单机只需客户端与服务端压缩包；如需本地联机或本地 Headless，可在下方启用「单机版 Fika 配置」。")
+        p, lay = self._make_page("单机离线版部署", "纯单机只需客户端与服务端压缩包；如需 Fika 联机或本地 Headless，请切换到「Fika 部署」页。")
         self.source_standalone = self._options_card([
             ("existing_standalone", "使用已经解压好的 SPT 游戏目录（直接安装/更新 Fika 与 Headless，不再解压压缩包）", False),
         ])
@@ -1019,13 +1060,12 @@ class MainWindow(QMainWindow):
             ARTICLE_INSTALL_URL,
             "查看 48982 安装帖",
         ))
-        lay.addStretch(1)
         self.pages.addWidget(p)
 
         # ---------- Fika 部署（单机 Fika 作为服务器 / Fika + Headless / 客户端） ----------
         p, lay = self._make_page(
             "Fika 部署",
-            "先选择「单机 Fika 作为服务器」「Fika + Headless 部署」或「客户端部署 · PC B」，三类配置互不混淆。",
+            "先选择「单机 Fika」或「Fika + Headless」；选择后者后再分「服务端部署」与「客户端部署」。",
         )
         seg_card = QFrame()
         seg_card.setObjectName("card")
@@ -1034,24 +1074,45 @@ class MainWindow(QMainWindow):
         seg_row.setSpacing(10)
         self.fika_role_group = QButtonGroup(self)
         self.fika_role_group.setExclusive(True)
-        self.role_solo_btn = QPushButton("单机 Fika 作为服务器")
-        self.role_host_btn = QPushButton("Fika + Headless 部署")
-        self.role_client_btn = QPushButton("客户端部署 · PC B")
+        self.role_solo_btn = QPushButton("单机 Fika")
+        self.role_headless_btn = QPushButton("Fika + Headless")
         self.role_solo_btn.setToolTip(TOOLTIP_RECONF_HOST)
-        self.role_host_btn.setToolTip(TOOLTIP_FIKA_HOST)
-        self.role_client_btn.setToolTip(TOOLTIP_FIKA_CLIENT)
-        for btn in (self.role_solo_btn, self.role_host_btn, self.role_client_btn):
+        self.role_headless_btn.setToolTip(TOOLTIP_FIKA_HOST)
+        for btn in (self.role_solo_btn, self.role_headless_btn):
             btn.setObjectName("segBtn")
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.fika_role_group.addButton(btn)
             seg_row.addWidget(btn)
         seg_row.addStretch(1)
-        self.role_solo_btn.setChecked(True)
         lay.addWidget(seg_card)
 
-        self.fika_subpages = QStackedWidget()
-        lay.addWidget(self.fika_subpages, 1)
+        # 第二层：仅选择「Fika + Headless」时显示，再分服务端与客户端
+        sub_card = QFrame()
+        sub_card.setObjectName("card")
+        sub_row = QHBoxLayout(sub_card)
+        sub_row.setContentsMargins(12, 10, 12, 10)
+        sub_row.setSpacing(10)
+        self.fika_sub_role_group = QButtonGroup(self)
+        self.fika_sub_role_group.setExclusive(True)
+        self.role_host_btn = QPushButton("服务端部署 · PC A")
+        self.role_client_btn = QPushButton("客户端部署 · PC B")
+        self.role_host_btn.setToolTip(TOOLTIP_FIKA_HOST)
+        self.role_client_btn.setToolTip(TOOLTIP_FIKA_CLIENT)
+        for btn in (self.role_host_btn, self.role_client_btn):
+            btn.setObjectName("segBtn")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.fika_sub_role_group.addButton(btn)
+            sub_row.addWidget(btn)
+        sub_row.addStretch(1)
+        self.role_host_btn.setChecked(True)
+        self.sub_role_card = sub_card
+        self.role_solo_btn.setChecked(True)
+        lay.addWidget(sub_card)
+
+        self.fika_subpages = _CurrentPageStackedWidget()
+        lay.addWidget(self.fika_subpages)
 
         # ---- 子页 0：单机 Fika 作为服务器（本机同时是服务端与游戏客户端，不启用 Headless） ----
         p_solo, lay_solo = self._make_subpage()
@@ -1080,7 +1141,7 @@ class MainWindow(QMainWindow):
             "查看 48982 安装帖",
         ))
         # 以下 Fika 控件块从原单机页迁移至此，保留对象名以复用现有联动逻辑
-        self._section(lay, "单机版 Fika 配置（可选 · 本地 Headless）")
+        self._section(lay, "单机 Fika 组件（Plugin + Server 必装；本地 Headless 可选）")
         self.opt_fika_standalone = self._options_card([
             ("fika_local_standalone", "启用单机 Fika（本机同时作为服务端与游戏客户端）", True),
             ("local_headless_standalone", "准备本地 Headless（官方支持有限，建议 64GB 内存）", False),
@@ -1131,7 +1192,6 @@ class MainWindow(QMainWindow):
         lay_solo.addWidget(self.manager_standalone)
         lay_solo.addWidget(self.headless_dir_standalone)
         lay_solo.addWidget(self.pair_standalone)
-        lay_solo.addStretch(1)
         self.fika_subpages.addWidget(p_solo)
 
         # ---- 子页 1：Fika 服务端 + Headless ----
@@ -1275,7 +1335,6 @@ class MainWindow(QMainWindow):
             WIKI_REMOTE_HEADLESS_URL,
             "Fika 官方远程无头教程",
         ))
-        lay.addStretch(1)
         self.fika_subpages.addWidget(p_host)
 
         # ---- 子页 2：Fika 客户端 ----
@@ -1317,7 +1376,6 @@ class MainWindow(QMainWindow):
             ARTICLE_SPLIT_URL,
             "查看分离部署说明",
         ))
-        lay.addStretch(1)
         self.fika_subpages.addWidget(p_client)
         self.pages.addWidget(p)
 
@@ -1427,7 +1485,6 @@ class MainWindow(QMainWindow):
         open_row.addStretch(1)
         links_layout.addLayout(open_row)
         lay.addWidget(links_card)
-        lay.addStretch(1)
         self.pages.addWidget(p)
         self.existing_checkboxes = {
             "standalone": self.source_standalone.findChild(QCheckBox, "existing_standalone"),
@@ -1444,6 +1501,7 @@ class MainWindow(QMainWindow):
         self.titlebar.close_clicked.connect(self.close)
         self.sidebar.nav_group.idClicked.connect(self._on_nav_id_clicked)
         self.fika_role_group.idClicked.connect(self._on_fika_role_changed)
+        self.fika_sub_role_group.idClicked.connect(self._on_fika_role_changed)
         self.start_btn.clicked.connect(self._on_start)
         self.cancel_btn.clicked.connect(self._on_cancel)
         self.reconf_btn.clicked.connect(self._on_reconfigure)
@@ -1502,10 +1560,17 @@ class MainWindow(QMainWindow):
         self._on_nav_changed()
 
     def _on_fika_role_changed(self, _id: int) -> None:
-        idx = 0 if self.role_solo_btn.isChecked() else (1 if self.role_host_btn.isChecked() else 2)
+        solo = self.role_solo_btn.isChecked()
+        self.sub_role_card.setVisible(not solo)
+        idx = 0 if solo else (1 if self.role_host_btn.isChecked() else 2)
         self.fika_subpages.setCurrentIndex(idx)
         self._update_sidebar_versions()
         self._update_resolved_labels()
+        self._sync_content_height()
+
+    def _sync_content_height(self) -> None:
+        """让滚动区高度贴合当前页内容，避免切到短页时底部出现大片空白。"""
+        self.scroll_area.sync_content_height()
 
     def _refresh_action_controls(self) -> None:
         """部署页显示进度/步骤；Mod 清单与环境页释放空间，不显示部署控件。"""
@@ -1533,6 +1598,7 @@ class MainWindow(QMainWindow):
             self._refresh_environment()
         else:
             self._update_sidebar_versions()
+        self._sync_content_height()
 
     def _refresh_environment(self) -> None:
         info = environment_summary()
@@ -1981,8 +2047,13 @@ class MainWindow(QMainWindow):
             self.ip_host.setEditText(saved_ip)
         role = s.value("fika_role")
         if role is not None and int(role) in (0, 1, 2):
-            (self.role_solo_btn, self.role_host_btn, self.role_client_btn)[int(role)].setChecked(True)
-            self._on_fika_role_changed(int(role))
+            value = int(role)
+            if value == 0:
+                self.role_solo_btn.setChecked(True)
+            else:
+                self.role_headless_btn.setChecked(True)
+                (self.role_host_btn if value == 1 else self.role_client_btn).setChecked(True)
+            self._on_fika_role_changed(value)
         self._update_resolved_labels()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]

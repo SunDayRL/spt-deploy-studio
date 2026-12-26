@@ -131,6 +131,7 @@ def test_existing_directory_mode_collects_config_and_hides_archive_fields(
     window = _make_window(qapp, tmp_path, monkeypatch)
     try:
         window.pages.setCurrentIndex(1)
+        window.role_headless_btn.setChecked(True)
         window.role_host_btn.setChecked(True)
         window._on_fika_role_changed(1)
         game_root = tmp_path / "1.3.5.1.48982"
@@ -202,6 +203,7 @@ def test_existing_mode_never_scans_directory_for_version_detection(qapp, tmp_pat
 
         monkeypatch.setattr(mw, "detect_from_deployment", forbidden)
         window.pages.setCurrentIndex(1)
+        window.role_headless_btn.setChecked(True)
         window.role_host_btn.setChecked(True)
         window._on_fika_role_changed(1)
         game_root = tmp_path / "1.3.5.1.48982"
@@ -307,8 +309,9 @@ def test_fika_role_buttons_have_beginner_tooltips_without_changing_labels(
 ) -> None:
     window = _make_window(qapp, tmp_path, monkeypatch)
     try:
-        assert window.role_solo_btn.text() == "单机 Fika 作为服务器"
-        assert window.role_host_btn.text() == "Fika + Headless 部署"
+        assert window.role_solo_btn.text() == "单机 Fika"
+        assert window.role_headless_btn.text() == "Fika + Headless"
+        assert window.role_host_btn.text() == "服务端部署 · PC A"
         assert window.role_client_btn.text() == "客户端部署 · PC B"
         host_tip = window.role_host_btn.toolTip()
         client_tip = window.role_client_btn.toolTip()
