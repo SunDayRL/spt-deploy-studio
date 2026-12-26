@@ -87,9 +87,7 @@ class _ContentScrollArea(QScrollArea):
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
-        widget = self.widget()
-        if widget is not None:
-            widget.setFixedWidth(self.viewport().width())
+        self.sync_content_height()
 
     def sync_content_height(self) -> None:
         widget = self.widget()
@@ -99,6 +97,8 @@ class _ContentScrollArea(QScrollArea):
         if current is None or current.layout() is None:
             return
         width = self.viewport().width()
+        if width < 100:
+            return
         widget.setFixedWidth(width)
         # 直接累加当前页可见项的实际内容高度，避免 QStackedWidget 记住最高页/旧几何高度
         lay = current.layout()
@@ -117,7 +117,9 @@ class _ContentScrollArea(QScrollArea):
                 visible += 1
         m = lay.contentsMargins()
         total += m.top() + m.bottom() + max(0, visible - 1) * lay.spacing()
-        widget.setFixedHeight(max(1, total))
+        # 尚未完成首次布局时不要锁死极小高度，否则首屏会空白
+        if total >= 100:
+            widget.setFixedHeight(total)
 
 
 class _CurrentPageStackedWidget(QStackedWidget):
@@ -1571,6 +1573,10 @@ class MainWindow(QMainWindow):
     def _sync_content_height(self) -> None:
         """让滚动区高度贴合当前页内容，避免切到短页时底部出现大片空白。"""
         self.scroll_area.sync_content_height()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._sync_content_height()
 
     def _refresh_action_controls(self) -> None:
         """部署页显示进度/步骤；Mod 清单与环境页释放空间，不显示部署控件。"""
