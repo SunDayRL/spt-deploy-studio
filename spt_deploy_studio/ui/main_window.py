@@ -600,6 +600,17 @@ class MainWindow(QMainWindow):
         main_row.setSpacing(14)
         c_layout.addLayout(main_row, 1)
 
+        left_col = QVBoxLayout()
+        left_col.setSpacing(12)
+        main_row.addLayout(left_col, 1)
+
+        self.fika_header = QWidget()
+        self.fika_header_layout = QVBoxLayout(self.fika_header)
+        self.fika_header_layout.setContentsMargins(4, 2, 10, 0)
+        self.fika_header_layout.setSpacing(12)
+        self.fika_header.setVisible(False)
+        left_col.addWidget(self.fika_header)
+
         self.pages = _CurrentPageStackedWidget()
         self.pages.setMinimumWidth(0)
         self.pages.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -609,7 +620,7 @@ class MainWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(self.pages)
-        main_row.addWidget(scroll, 1)
+        left_col.addWidget(scroll, 1)
 
         self.step_list = StepList()
         self.step_list.setFixedWidth(215)
@@ -1064,11 +1075,15 @@ class MainWindow(QMainWindow):
         ))
         self.pages.addWidget(p)
 
-        # ---------- Fika 部署（单机 Fika 作为服务器 / Fika + Headless / 客户端） ----------
-        p, lay = self._make_page(
-            "Fika 部署",
-            "先选择「单机 Fika」或「Fika + Headless」；选择后者后再分「服务端部署」与「客户端部署」。",
-        )
+        # ---------- Fika 部署（头部固定，下方内容滚动） ----------
+        header = self.fika_header_layout
+        t = QLabel("Fika 部署")
+        t.setObjectName("pageTitle")
+        header.addWidget(t)
+        d = QLabel("先选择「单机 Fika」或「Fika + Headless」；选择后者后再分「服务端部署」与「客户端部署」。")
+        d.setObjectName("pageDesc")
+        d.setWordWrap(True)
+        header.addWidget(d)
         seg_card = QFrame()
         seg_card.setObjectName("card")
         seg_row = QHBoxLayout(seg_card)
@@ -1086,7 +1101,7 @@ class MainWindow(QMainWindow):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.fika_role_group.addButton(btn)
             seg_row.addWidget(btn, 1)
-        lay.addWidget(seg_card)
+        header.addWidget(seg_card)
 
         # 第二层：仅选择「Fika + Headless」时显示，再分服务端与客户端
         sub_card = QFrame()
@@ -1109,8 +1124,9 @@ class MainWindow(QMainWindow):
         self.role_host_btn.setChecked(True)
         self.sub_role_card = sub_card
         self.role_solo_btn.setChecked(True)
-        lay.addWidget(sub_card)
+        header.addWidget(sub_card)
 
+        p, lay = self._make_subpage()
         self.fika_subpages = _CurrentPageStackedWidget()
         lay.addWidget(self.fika_subpages)
 
@@ -1554,6 +1570,7 @@ class MainWindow(QMainWindow):
     def _on_nav_changed(self) -> None:
         key = next((k for k, b in self.sidebar.buttons.items() if b.isChecked()), "standalone")
         index = {"standalone": 0, "fika": 1, "environment": 2}.get(key, 0)
+        self.fika_header.setVisible(index == 1)
         self.pages.setCurrentIndex(index)
         self._update_start_button_state()
         self.start_btn.setText("单机部署" if index == 0 else "Fika 部署")
