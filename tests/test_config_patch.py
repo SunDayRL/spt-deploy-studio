@@ -53,7 +53,7 @@ def test_patch_server_for_lan(tmp_path: Path) -> None:
     assert db.read_text(encoding="utf-8") == '{"backend": "https://127.0.0.1:6969"}'
     assert not db.with_name(db.name + ".spt_deploy_bak").exists()
     fika_data = load_jsonc(fika)
-    assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
+    assert fika_data["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
     assert fika_data["headless"]["profiles"]["amount"] == 1
     assert (http.with_name(http.name + ".spt_deploy_bak")).is_file()
 
@@ -157,7 +157,7 @@ def test_patch_server_for_lan_never_writes_local_ip_for_network_target(tmp_path:
     assert load_jsonc(http)["backendIp"] == "192.168.0.106"
     fika_data = load_jsonc(fika)
     assert fika_data["server"]["SPT"]["http"]["backendIp"] == "192.168.0.106"
-    assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.0.106:6969"
+    assert fika_data["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
 
 
 def test_build_headless_start_script_uses_relative_paths_and_full_startup_order(tmp_path: Path) -> None:

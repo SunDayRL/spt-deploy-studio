@@ -123,7 +123,7 @@ def test_fika_host_deploy(tmp_path: Path) -> None:
     fika_cfg = target / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs" / "fika.jsonc"
     from spt_deploy_studio.core.config_patch import load_jsonc
     fika_data = load_jsonc(fika_cfg)
-    assert fika_data["headless"]["scripts"]["forceIp"] == "https://192.168.1.45:6969"
+    assert fika_data["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
     assert fika_data["headless"]["profiles"]["amount"] == 1
     assert fika_data["headless"]["profiles"]["aliases"].get("uid123") == "Headless-1"
     ps1 = target / "SPT" / "user" / "mods" / "fika-server" / "assets" / "scripts" / "uid123" / "Start_headless_uid123.ps1"

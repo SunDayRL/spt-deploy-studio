@@ -52,6 +52,15 @@ def effective_backend_ip(root: Path, ip: str) -> str:
         pass
     return host
 
+
+def headless_force_ip(ip: str) -> str:
+    """fika.jsonc 的 headless.scripts.forceIp 供同机无头客户端访问本地后端使用。
+
+    官方 Remote Headless 中 SPT.Server 与无头客户端运行在同一台服务端电脑上，
+    因此固定使用 127.0.0.1，避免使用局域网 IP（尤其不能误填运行工具的客户端 PC IP）。
+    """
+    return "127.0.0.1"
+
 LogFn = Callable[[str], None]
 
 HEADLESS_COPY_MARKER = ".spt_deploy_headless_complete"
@@ -239,7 +248,7 @@ def patch_server_for_lan(
             '        "profiles": { "amount": 1, "aliases": {} },\n'
             '        "scripts": {\n'
             '            "generate": true,\n'
-            f'            "forceIp": "https://{ip}:{port}"\n'
+            f'            "forceIp": "https://{headless_force_ip(ip)}:{port}"\n'
             "        }\n"
             "    }\n"
             "}\n",
@@ -262,10 +271,13 @@ def patch_server_for_lan(
             profiles["amount"] = max(1, int(profiles.get("amount", 0) or 0))
             scripts = headless.setdefault("scripts", {})
             scripts["generate"] = True
-            scripts["forceIp"] = f"https://{ip}:{port}"
+            scripts["forceIp"] = f"https://{headless_force_ip(ip)}:{port}"
             dump_json(fika_cfg, data)
             patched.append(fika_cfg)
-            log(f"已配置 Fika 服务端：{fika_cfg.relative_to(root)} → forceIp=https://{ip}:{port}")
+            log(
+                f"已配置 Fika 服务端：{fika_cfg.relative_to(root)} → "
+                f"backendIp={ip}:{port}, forceIp={scripts['forceIp']}"
+            )
         except (ValueError, OSError) as exc:
             log(f"[警告] 处理 {fika_cfg} 失败：{exc}")
 
@@ -604,7 +616,7 @@ def configure_headless(
             profiles["amount"] = max(1, int(profiles.get("amount", 0) or 0))
             scripts = headless.setdefault("scripts", {})
             scripts["generate"] = True
-            scripts["forceIp"] = f"https://{ip}:{port}"
+            scripts["forceIp"] = f"https://{headless_force_ip(ip)}:{port}"
             aliases = profiles.setdefault("aliases", {})
             uid = _detect_headless_uid(root)
             if uid and not aliases:
