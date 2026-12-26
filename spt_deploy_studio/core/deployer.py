@@ -33,6 +33,7 @@ from spt_deploy_studio.core.config_patch import (
     _find_glob,
     apply_firewall_rule,
     configure_headless,
+    ensure_launcher_server,
     create_headless_copy,
     effective_backend_ip,
     patch_server_for_lan,
@@ -437,12 +438,19 @@ class Deployer:
             self.config.mode == Mode.STANDALONE and self.config.fika_local
         )
 
-        # 1) 三分包模型：plug + server 必须对应；headless 留到无头副本阶段安装
+        # 1) 三分包模型：plug + server 必须对应；客户端只需 plug；headless 留到无头副本阶段安装
         if cfg.fika_plug or cfg.fika_server:
-            ok, detail = check_pair_compatibility(cfg.fika_plug, cfg.fika_server)
-            self._log(detail, "ok" if ok else "warn")
-            if not ok:
-                self.report.warnings.append(detail)
+            if cfg.fika_plug and cfg.fika_server:
+                ok, detail = check_pair_compatibility(cfg.fika_plug, cfg.fika_server)
+                self._log(detail, "ok" if ok else "warn")
+                if not ok:
+                    self.report.warnings.append(detail)
+            elif cfg.fika_plug:
+                info = inspect_fika_archive(cfg.fika_plug)
+                self._log(f"已识别 Fika Plugin（客户端插件）· 版本 {info.version or '未知'}", "ok")
+            else:
+                info = inspect_fika_archive(cfg.fika_server)
+                self._log(f"已识别 Fika Server · 版本 {info.version or '未知'}", "ok")
             if cfg.fika_plug:
                 self._install_fika_cached(
                     cfg.fika_plug, root, "plug", on_progress=progress, cancel_check=cancel
@@ -502,6 +510,14 @@ class Deployer:
         if cfg.mode == Mode.FIKA_HOST:
             self.report.patched_files = patch_server_for_lan(
                 root, self._server_backend_ip(root), cfg.port, self._log
+            )
+        elif cfg.mode == Mode.FIKA_CLIENT:
+            # 客户端不修改任何 Fika 配置文件，只在 SPT.Launcher 服务器列表自动登记 Fika 服务器
+            ip = effective_backend_ip(root, cfg.lan_ip)
+            if not is_valid_server_ip(ip):
+                ip = "127.0.0.1"
+            self.report.patched_files = ensure_launcher_server(
+                root, ip, cfg.port, self._log
             )
         elif cfg.mode == Mode.STANDALONE and cfg.local_headless:
             # 单机版 Fika + 本地 Headless：本机即服务端，同样统一使用服务端 IP

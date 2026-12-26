@@ -192,3 +192,41 @@ def test_fika_client_deploy(tmp_path: Path) -> None:
     assert report is not None
     assert report.target_dir == target
     assert "127.0.0.1" in (target / "SPT" / "user" / "launcher" / "config.json").read_text(encoding="utf-8")  # 客户端不再设置 IP
+
+
+def test_fika_client_auto_registers_launcher_server(tmp_path: Path) -> None:
+    client, server = _fixtures(tmp_path)
+    target = tmp_path / "EFT-Client" / "1.3.5.1.48982"
+    launcher_settings = target / "SPT_Runtime" / "user" / "Launcher" / "LauncherSettings.json"
+    launcher_settings.parent.mkdir(parents=True, exist_ok=True)
+    launcher_settings.write_text(json.dumps({"Servers": [], "FirstRun": False}), encoding="utf-8")
+
+    report, err, logs = _run(
+        DeployConfig(
+            mode=Mode.FIKA_CLIENT,
+            client_archive=client,
+            server_archive=server,
+            target_dir=target.parent,
+        )
+    )
+    assert err is None
+    assert report is not None
+    data = json.loads(launcher_settings.read_text(encoding="utf-8"))
+    assert data["FirstRun"] is False
+    assert len(data["Servers"]) == 1
+    assert data["Servers"][0]["IpAddress"] == "127.0.0.1:6969"
+    assert data["Servers"][0]["Name"] == "Fika Server"
+    assert data["Servers"][0]["Locked"] is False
+    assert any("Fika Server" in line for line in logs)
+
+    # 幂等：重复部署不会重复添加
+    report2, err2, _ = _run(
+        DeployConfig(
+            mode=Mode.FIKA_CLIENT,
+            client_archive=client,
+            server_archive=server,
+            target_dir=target.parent,
+        )
+    )
+    assert err2 is None
+    assert len(json.loads(launcher_settings.read_text(encoding="utf-8"))["Servers"]) == 1

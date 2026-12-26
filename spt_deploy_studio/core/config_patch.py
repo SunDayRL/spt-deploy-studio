@@ -62,6 +62,64 @@ def headless_force_ip(ip: str) -> str:
     """
     return ip
 
+
+def ensure_launcher_server(root: Path, ip: str, port: int, log: LogFn | None = None) -> list[Path]:
+    """在 SPT.Launcher 的服务器列表中自动登记 Fika 服务器（幂等）。
+
+    LauncherSettings.json 的 Servers 数组元素格式（SPT.Launcher）：
+      {"Name": "...", "IpAddress": "127.0.0.1:6969", "ServerId": "...", "Locked": false}
+    地址取自服务端 IP（UNC 目标自动换算为共享主机 IP，本机为 127.0.0.1）。
+    """
+    import json
+
+    settings_path = next(
+        (
+            candidate for candidate in (
+                root / "SPT_Runtime" / "user" / "Launcher" / "LauncherSettings.json",
+                root / "user" / "Launcher" / "LauncherSettings.json",
+                root / "SPT" / "user" / "Launcher" / "LauncherSettings.json",
+            )
+            if candidate.is_file()
+        ),
+        None,
+    )
+    if settings_path is None:
+        if log:
+            log("未找到 LauncherSettings.json，跳过自动添加 Fika 服务器", "warn")
+        return []
+
+    address = f"{ip.strip() or '127.0.0.1'}:{port}"
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        if log:
+            log(f"读取 LauncherSettings.json 失败：{exc}", "warn")
+        return []
+    if not isinstance(data, dict):
+        if log:
+            log("LauncherSettings.json 格式异常，跳过自动添加 Fika 服务器", "warn")
+        return []
+    servers = data.get("Servers")
+    if not isinstance(servers, list):
+        servers = []
+        data["Servers"] = servers
+    for item in servers:
+        if isinstance(item, dict) and str(item.get("IpAddress", "")).strip() == address:
+            if log:
+                log(f"启动器服务器列表已有 {address}，无需重复添加", "ok")
+            return []
+    servers.append({
+        "Name": "Fika Server",
+        "IpAddress": address,
+        "ServerId": f"fika-{address}",
+        "Locked": False,
+    })
+    backup_file(settings_path)
+    settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if log:
+        log(f"已在 SPT.Launcher 服务器列表自动添加 Fika Server（{address}）", "ok")
+    return [settings_path]
+
 LogFn = Callable[[str], None]
 
 HEADLESS_COPY_MARKER = ".spt_deploy_headless_complete"
