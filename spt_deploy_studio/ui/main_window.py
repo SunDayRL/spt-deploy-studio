@@ -1085,8 +1085,7 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.fika_role_group.addButton(btn)
-            seg_row.addWidget(btn)
-        seg_row.addStretch(1)
+            seg_row.addWidget(btn, 1)
         lay.addWidget(seg_card)
 
         # 第二层：仅选择「Fika + Headless」时显示，再分服务端与客户端
@@ -1106,8 +1105,7 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.fika_sub_role_group.addButton(btn)
-            sub_row.addWidget(btn)
-        sub_row.addStretch(1)
+            sub_row.addWidget(btn, 1)
         self.role_host_btn.setChecked(True)
         self.sub_role_card = sub_card
         self.role_solo_btn.setChecked(True)
