@@ -107,7 +107,7 @@ def test_fika_host_deploy(tmp_path: Path) -> None:
     assert (target / "BepInEx" / "plugins" / "fika" / "Fika.Core.dll").is_file()
     assert (target / "HeadlessConfig.json").is_file()
     http = target / "SPT_Runtime" / "SPT_Data" / "Server" / "configs" / "http.json"
-    assert json.loads(http.read_text(encoding="utf-8"))["backendIp"] == "192.168.1.45"
+    assert json.loads(http.read_text(encoding="utf-8"))["backendIp"] == "127.0.0.1"
     assert "192.168.1.45" in (target / "SPT部署说明.txt").read_text(encoding="utf-8")
 
     # Remote Headless（官方 PC A 方式）：Headless 直接装入当前 SPT 目录，不再创建 -Headless 副本

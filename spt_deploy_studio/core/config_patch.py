@@ -161,12 +161,14 @@ def patch_server_for_lan(
     port: int,
     log: LogFn,
 ) -> list[Path]:
-    """服务器主机：写入 http.json / fika.jsonc / headless 脚本。
+    """服务器主机：仅配置 Fika Headless 相关参数，尽量保持 SPT 官方原版配置不变。
 
-    注意：绝不修改 SPT_Data/Server/database/server.json —— SPT 5.x 会校验该数据库文件的
-    完整性哈希，直接替换其中的 127.0.0.1 会导致 SPT.Server.exe 报
-    “One or more of SPT's files do not match the ones it shipped with” 并拒绝启动。
-    局域网地址只需通过 http.json 与 fika.jsonc 配置。
+    - SPT_Runtime/SPT_Data/configs/http.json：官方原版就是 127.0.0.1，绝不改写；
+      仅把旧版本误改过的 ip/backendIp 还原为 127.0.0.1。
+    - SPT_Data/Server/database/server.json：SPT 5.x 会校验其哈希，绝不改写；
+      仅把旧版本误改过的文件从 .spt_deploy_bak 还原。
+    - fika.jsonc：只写 headless 段（forceIp 固定 https://127.0.0.1:<port>），
+      不再修改 server.SPT.http 等官方/服务端生成的字段。
     """
     patched: list[Path] = []
     ip = effective_backend_ip(root, ip)
@@ -189,7 +191,7 @@ def patch_server_for_lan(
         except OSError as exc:
             log(f"[警告] 还原 {server_json} 失败：{exc}")
 
-    # 1) http.json —— 后端监听与对外地址
+    # 1) http.json —— 保持 SPT 官方本地 127.0.0.1；仅还原旧版本误改的 ip/backendIp
     for http_file in _find_files(root, "http.json"):
         if "database" in {p.lower() for p in http_file.parts}:
             continue
@@ -197,18 +199,18 @@ def patch_server_for_lan(
             data = load_jsonc(http_file)
             if not isinstance(data.get("ip"), str) and "ip" not in data:
                 continue
+            if data.get("ip") == "127.0.0.1" and data.get("backendIp", "127.0.0.1") == "127.0.0.1":
+                continue
             backup_file(http_file)
-            data["ip"] = "0.0.0.0"
-            data["backendIp"] = ip
-            data["port"] = port
-            data["backendPort"] = port
+            data["ip"] = "127.0.0.1"
+            data["backendIp"] = "127.0.0.1"
             dump_json(http_file, data)
             patched.append(http_file)
-            log(f"已配置后端地址：{http_file.relative_to(root)} → backendIp={ip}:{port}")
+            log(f"已还原 SPT 后端本地配置：{http_file.relative_to(root)} → 127.0.0.1")
         except (ValueError, OSError) as exc:
             log(f"[警告] 处理 {http_file} 失败：{exc}")
 
-    # 3) fika.jsonc —— Fika 服务端与无头端 forceIp
+    # 3) fika.jsonc —— 仅配置 headless 段（forceIp 使用本机回环地址）
     # 该文件由 Fika 服务端首次启动时生成；首次部署时按官方默认模板预生成，
     # 避免「服务器还没跑过 → 没有 fika.jsonc → Headless 参数写不进去」的死锁。
     fika_cfgs = _find_files(root, "fika.jsonc")
@@ -237,9 +239,9 @@ def patch_server_for_lan(
             '    "server": {\n'
             '        "SPT": {\n'
             '            "http": {\n'
-            '                "ip": "0.0.0.0",\n'
+            '                "ip": "127.0.0.1",\n'
             f'                "port": {port},\n'
-            f'                "backendIp": "{ip}",\n'
+            '                "backendIp": "127.0.0.1",\n'
             f'                "backendPort": {port}\n'
             "            }\n"
             "        }\n"
@@ -261,11 +263,6 @@ def patch_server_for_lan(
         try:
             data = load_jsonc(fika_cfg)
             backup_file(fika_cfg)
-            spt = data.setdefault("server", {}).setdefault("SPT", {}).setdefault("http", {})
-            spt["ip"] = "0.0.0.0"
-            spt["port"] = port
-            spt["backendIp"] = ip
-            spt["backendPort"] = port
             headless = data.setdefault("headless", {})
             profiles = headless.setdefault("profiles", {})
             profiles["amount"] = max(1, int(profiles.get("amount", 0) or 0))
@@ -275,26 +272,26 @@ def patch_server_for_lan(
             dump_json(fika_cfg, data)
             patched.append(fika_cfg)
             log(
-                f"已配置 Fika 服务端：{fika_cfg.relative_to(root)} → "
-                f"backendIp={ip}:{port}, forceIp={scripts['forceIp']}"
+                f"已配置 Fika Headless 参数：{fika_cfg.relative_to(root)} → "
+                f"forceIp={scripts['forceIp']}"
             )
         except (ValueError, OSError) as exc:
             log(f"[警告] 处理 {fika_cfg} 失败：{exc}")
 
-    # 4) 无头启动脚本中的 BackendUrl
+    # 4) 旧版无头启动脚本中的 BackendUrl（仅兼容旧版）
     for ps1 in _find_glob(root, "Start_headless_*.ps1"):
         try:
             text = ps1.read_text(encoding="utf-8-sig")
             new_text, count = re.subn(
                 r'(BackendUrl\s*=\s*")[^"]*(")',
-                lambda m: f"{m.group(1)}https://{ip}:{port}{m.group(2)}",
+                lambda m: f"{m.group(1)}https://{headless_force_ip(ip)}:{port}{m.group(2)}",
                 text,
             )
             if count:
                 backup_file(ps1)
                 ps1.write_text(new_text, encoding="utf-8")
                 patched.append(ps1)
-                log(f"已更新无头启动脚本：{ps1.relative_to(root)}")
+                log(f"已更新无头启动脚本：{ps1.relative_to(root)} → https://{headless_force_ip(ip)}:{port}")
         except OSError as exc:
             log(f"[警告] 处理 {ps1} 失败：{exc}")
 
@@ -632,8 +629,8 @@ def configure_headless(
         except (ValueError, OSError) as exc:
             log(f"[警告] 配置 fika.jsonc 失败：{exc}", "warn")
 
-    # 2) HeadlessConfig.json → 游戏根目录与独立无头客户端目录，并修正 BackendUrl 为服务端自己的地址
-    expected_backend = f"https://{ip}:{port}"
+    # 2) HeadlessConfig.json → 游戏根目录与独立无头客户端目录
+    # BackendUrl 由 Fika.Server 按 fika.jsonc 的 forceIp 生成，工具只复制、不改写原有内容
     for cfg in _find_files(root, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=10):
         for base in bases:
             dst = base / HEADLESS_CONFIG_FILE
@@ -642,28 +639,6 @@ def configure_headless(
                 shutil.copy2(cfg, dst)
                 patched.append(dst)
                 log(f"已就位 {HEADLESS_CONFIG_FILE} → {dst}", "ok")
-    seen_headless_cfg: set[Path] = set()
-    for base in bases:
-        for cfg in _find_files(base, HEADLESS_CONFIG_FILE, exclude_bepinex=True, max_depth=10):
-            resolved = cfg.resolve()
-            if resolved in seen_headless_cfg:
-                continue
-            seen_headless_cfg.add(resolved)
-            try:
-                data = load_jsonc(cfg)
-                if data.get("BackendUrl") == expected_backend:
-                    continue
-                old_backend = data.get("BackendUrl") or ""
-                backup_file(cfg)
-                data["BackendUrl"] = expected_backend
-                dump_json(cfg, data)
-                patched.append(cfg)
-                log(
-                    f"已修正 {HEADLESS_CONFIG_FILE} 的 BackendUrl：{old_backend or '(空)'} → {expected_backend}",
-                    "ok",
-                )
-            except (ValueError, OSError) as exc:
-                log(f"[警告] 修正 {HEADLESS_CONFIG_FILE} 的 BackendUrl 失败：{exc}", "warn")
 
     # 3) Start_headless_*.ps1 的 BackendUrl
     seen_ps1: set[Path] = set()

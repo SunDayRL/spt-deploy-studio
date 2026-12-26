@@ -211,7 +211,7 @@ def test_fresh_install_pregenerates_fika_jsonc(tmp_path: Path) -> None:
     assert result.report is not None
     root = result.report.target_dir
     cfg = load_jsonc(root / "SPT" / "user" / "mods" / "fika-server" / "assets" / "configs" / "fika.jsonc")
-    assert cfg["server"]["SPT"]["http"]["backendIp"] == "192.168.1.45"
+    assert cfg["server"]["SPT"]["http"]["backendIp"] == "127.0.0.1"
     assert cfg["headless"]["profiles"]["amount"] == 1
     assert cfg["headless"]["scripts"]["generate"] is True
     assert cfg["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"

@@ -46,16 +46,17 @@ def test_patch_server_for_lan(tmp_path: Path) -> None:
 
     logs: list[str] = []
     patched = patch_server_for_lan(tmp_path, "192.168.1.45", 6969, lambda msg, level="info": logs.append(msg))
-    assert len(patched) == 2
-    assert load_jsonc(http)["backendIp"] == "192.168.1.45"
-    assert load_jsonc(http)["ip"] == "0.0.0.0"
+    assert len(patched) == 1
+    assert load_jsonc(http)["backendIp"] == "127.0.0.1"
+    assert load_jsonc(http)["ip"] == "127.0.0.1"
     # SPT 5.x 会校验 database/server.json 哈希，绝不能改写它
     assert db.read_text(encoding="utf-8") == '{"backend": "https://127.0.0.1:6969"}'
     assert not db.with_name(db.name + ".spt_deploy_bak").exists()
     fika_data = load_jsonc(fika)
     assert fika_data["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
     assert fika_data["headless"]["profiles"]["amount"] == 1
-    assert (http.with_name(http.name + ".spt_deploy_bak")).is_file()
+    assert not (http.with_name(http.name + ".spt_deploy_bak")).exists()
+    assert (fika.with_name(fika.name + ".spt_deploy_bak")).is_file()
 
 
 def test_patch_server_for_lan_restores_old_modified_database_server_json(tmp_path: Path) -> None:
@@ -154,9 +155,9 @@ def test_patch_server_for_lan_never_writes_local_ip_for_network_target(tmp_path:
 
     logs: list[str] = []
     cp.patch_server_for_lan(tmp_path, "192.168.0.101", 6969, lambda msg, level="info": logs.append(msg))
-    assert load_jsonc(http)["backendIp"] == "192.168.0.106"
+    assert load_jsonc(http)["backendIp"] == "127.0.0.1"
     fika_data = load_jsonc(fika)
-    assert fika_data["server"]["SPT"]["http"]["backendIp"] == "192.168.0.106"
+    assert fika_data["server"]["SPT"]["http"]["backendIp"] == "192.168.0.101"
     assert fika_data["headless"]["scripts"]["forceIp"] == "https://127.0.0.1:6969"
 
 
