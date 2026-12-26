@@ -191,6 +191,7 @@ class FieldCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("card")
+        self.setMinimumWidth(0)
         self.kind = kind
         self.file_filter = file_filter
         self.required = required
@@ -209,7 +210,8 @@ class FieldCard(QFrame):
         self.title_label = title
         self.badge = QLabel("")
         self.badge.setObjectName("hint")
-        self.badge.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.badge.setMinimumWidth(0)
+        self.badge.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         head.addWidget(title)
         head.addStretch(1)
         head.addWidget(self.badge)
@@ -219,7 +221,8 @@ class FieldCard(QFrame):
             desc = QLabel(hint)
             desc.setObjectName("hint")
             desc.setWordWrap(True)
-            desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            desc.setMinimumWidth(0)
+            desc.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             self.hint_label = desc
             layout.addWidget(desc)
 
@@ -227,7 +230,7 @@ class FieldCard(QFrame):
         row.setSpacing(8)
         self.line = PathLineEdit(placeholder)
         self.line.setMinimumWidth(0)
-        self.line.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.line.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.line.textChanged.connect(self._on_text_changed)
         browse = QPushButton("浏览…")
         browse.setObjectName("secondary")

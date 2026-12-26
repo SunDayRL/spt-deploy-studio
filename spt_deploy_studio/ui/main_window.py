@@ -81,6 +81,16 @@ from spt_deploy_studio.core.version_detect import (
 from spt_deploy_studio.models import DeployConfig, Mode
 from spt_deploy_studio.ui.widgets import FieldCard, LogConsole, Sidebar, StepList, TitleBar
 
+
+class _ContentScrollArea(QScrollArea):
+    """内容宽度始终贴合视口，避免长文本撑大 sizeHint 导致右侧按钮被裁切。"""
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        widget = self.widget()
+        if widget is not None:
+            widget.setFixedWidth(self.viewport().width())
+
 # 悬停提示：UI 文案/布局不变，仅解释“服务端/客户端”在这套 Fika 部署里的实际含义
 TOOLTIP_FIKA_HOST = (
     "服务端（PC A）= 专门负责开房间、托管战局的电脑。\n"
@@ -281,7 +291,7 @@ class SptReleaseDialog(QDialog):
         )
         intro.setObjectName("hint")
         intro.setWordWrap(True)
-        intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        intro.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout.addWidget(intro)
 
         section = QLabel("选择官方发布的 SPT 版本")
@@ -305,7 +315,7 @@ class SptReleaseDialog(QDialog):
         self.mirror_combo = QComboBox()
         self.mirror_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.mirror_combo.setMinimumContentsLength(20)
-        self.mirror_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.mirror_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         mirror_row.addWidget(mirror_label)
         mirror_row.addWidget(self.mirror_combo, 1)
         layout.addLayout(mirror_row)
@@ -313,7 +323,7 @@ class SptReleaseDialog(QDialog):
         self.detail = QLabel("")
         self.detail.setObjectName("hint")
         self.detail.setWordWrap(True)
-        self.detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.detail.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.detail)
         self._on_release_changed()
 
@@ -398,7 +408,7 @@ class DownloadDialog(QDialog):
         )
         intro.setObjectName("hint")
         intro.setWordWrap(True)
-        intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        intro.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout.addWidget(intro)
 
         dir_row = QHBoxLayout()
@@ -549,8 +559,10 @@ class MainWindow(QMainWindow):
         c_layout.addLayout(main_row, 1)
 
         self.pages = QStackedWidget()
+        self.pages.setMinimumWidth(0)
         self.pages.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        scroll = QScrollArea()
+        scroll = _ContentScrollArea()
+        scroll.setMinimumWidth(0)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(self.pages)
@@ -596,7 +608,7 @@ class MainWindow(QMainWindow):
         label.setObjectName("hint")
         label.setContentsMargins(16, 0, 0, 4)
         label.setWordWrap(True)
-        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout.addWidget(label)
         self.resolved_labels[key] = label
 
@@ -1158,7 +1170,7 @@ class MainWindow(QMainWindow):
         self.ip_hint = QLabel("默认 127.0.0.1；Headless 无法识别时填服务端局域网 IP（建议绑定静态 IP）")
         self.ip_hint.setObjectName("hint")
         self.ip_hint.setWordWrap(True)
-        self.ip_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.ip_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         ip_row.addWidget(ip_label)
         ip_row.addWidget(self.ip_host)
         ip_row.addWidget(port_label)
@@ -1234,7 +1246,7 @@ class MainWindow(QMainWindow):
         alias_hint = QLabel("写入 fika.jsonc 的 headless.profiles.aliases")
         alias_hint.setObjectName("hint")
         alias_hint.setWordWrap(True)
-        alias_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        alias_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         alias_row.addWidget(alias_label)
         alias_row.addWidget(self.alias_host)
         alias_row.addWidget(alias_hint, 1)
