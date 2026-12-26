@@ -1156,8 +1156,6 @@ class MainWindow(QMainWindow):
             ARTICLE_INSTALL_URL,
             "查看 48982 安装帖",
         ))
-        # 以下 Fika 控件块从原单机页迁移至此，保留对象名以复用现有联动逻辑
-        self._section(lay, "单机 Fika 组件（Plugin + Server 必装）")
         self.fika_standalone = FieldCard(
             "Fika Plugin · 客户端插件 zip（单机版）",
             "含 BepInEx\\plugins\\...\\Fika.Core.dll → 合并到游戏根 BepInEx",
@@ -1224,7 +1222,6 @@ class MainWindow(QMainWindow):
         ip_row.addWidget(self.ip_hint, 1)
         lay.addWidget(ip_card)
 
-        self._section(lay, "Fika 三分包（PC A：Plugin + Server 必装；Headless 按需）")
         self.fika_host = FieldCard(
             "① Fika Plugin · 客户端插件 zip（联机必需）",
             "Fika-Plugin 的 zip（含 BepInEx\\plugins\\...\\Fika.Core.dll）→ 合并到游戏根 BepInEx",
@@ -1343,7 +1340,6 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.s_client)
         self._add_target_card(lay, "client", self.t_client)
 
-        self._section(lay, "Fika 客户端组件（联机必需 · 与 PC A 同版本）")
         self.fika_client = FieldCard(
             "Fika Plugin · 客户端插件 zip（联机必需）",
             "PC B 只需装 Fika-Plugin 的 zip（含 BepInEx\\plugins\\...\\Fika.Core.dll）；无需 Server 与 Headless 包",
