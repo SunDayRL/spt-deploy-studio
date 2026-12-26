@@ -182,10 +182,9 @@ def test_headless_dir_field_visibility_follows_headless_toggles(qapp, tmp_path: 
         host_headless.setChecked(True)
         assert window.headless_dir_host.isHidden() is False
 
-        local_headless = window.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone")
-        assert window.headless_dir_standalone.isHidden() is True
-        local_headless.setChecked(True)
-        assert window.headless_dir_standalone.isHidden() is False
+        assert not hasattr(window, "opt_fika_standalone")
+        assert not hasattr(window, "headless_standalone")
+        assert not hasattr(window, "headless_dir_standalone")
     finally:
         window.close()
 

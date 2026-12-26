@@ -1135,17 +1135,13 @@ class MainWindow(QMainWindow):
         lay_solo.addWidget(self._info_card(
             "单机 Fika 服务器启动顺序",
             "① 运行 SPT_Runtime\\SPT.Server.exe → ② 等待 Server has started → ③ 运行 SPT.Launcher.exe。\n"
-            "默认服务端 IP 为 127.0.0.1；若 Headless 无法识别，可在「Fika + Headless 部署」页填服务端局域网 IP（三处 Fika IP 会统一设置）。"
+            "默认服务端 IP 为 127.0.0.1；若需要 Headless 或自定义服务端 IP，请选「Fika + Headless」→「服务端部署 · PC A」。"
             "其他电脑连接时，在 SPT.Launcher 点「添加服务器」填入 服务端IP:6969。",
             ARTICLE_INSTALL_URL,
             "查看 48982 安装帖",
         ))
         # 以下 Fika 控件块从原单机页迁移至此，保留对象名以复用现有联动逻辑
-        self._section(lay, "单机 Fika 组件（Plugin + Server 必装；本地 Headless 可选）")
-        self.opt_fika_standalone = self._options_card([
-            ("fika_local_standalone", "启用单机 Fika（本机同时作为服务端与游戏客户端）", True),
-            ("local_headless_standalone", "准备本地 Headless（官方支持有限，建议 64GB 内存）", False),
-        ])
+        self._section(lay, "单机 Fika 组件（Plugin + Server 必装）")
         self.fika_standalone = FieldCard(
             "Fika Plugin · 客户端插件 zip（单机版）",
             "含 BepInEx\\plugins\\...\\Fika.Core.dll → 合并到游戏根 BepInEx",
@@ -1160,37 +1156,11 @@ class MainWindow(QMainWindow):
             required=False,
             extra_button=("下载", self._dl_button("server_standalone", "server")),
         )
-        self.headless_standalone = FieldCard(
-            "Fika Headless · 无头插件 zip（勾选本地 Headless 时必装）",
-            "官方 Fika.Headless 是客户端 BepInEx 插件（README: Requires Fika-Plugin），含 Fika.Headless.dll → 只安装到独立无头客户端目录（不是服务端 Mod，不进日常客户端）",
-            file_filter=FIKA_FILTER,
-            required=False,
-            extra_button=("下载", self._dl_button("headless_standalone", "headless")),
-        )
-        self.manager_standalone = FieldCard(
-            "Fika Headless Manager · 无头启动器 zip（勾选本地 Headless 时必装）",
-            "含 FikaHeadlessManager.exe → 放到无头客户端根目录，用于启动自动托管战局的无头客户端",
-            file_filter=FIKA_FILTER,
-            required=False,
-            extra_button=("下载", self._dl_button("manager_standalone", "manager")),
-        )
-        self.headless_dir_standalone = FieldCard(
-            "已有独立无头客户端目录（可选）",
-            "选择另一个已经解压好的 SPT 客户端根目录（含 EscapeFromTarkov.exe，推荐只装 Fika）；留空会自动创建 <游戏目录>-Headless 副本，"
-            "并安装 Fika.Core + Fika.Headless + FikaHeadlessManager.exe。不能与主游戏目录相同或互相包含。",
-            kind="dir",
-            required=False,
-            placeholder="留空：自动创建 ...-Headless",
-        )
         self.pair_standalone = QLabel("选择 Plugin 与 Server 后自动校验版本对应")
         self.pair_standalone.setObjectName("hint")
         self._fika_pair_labels.append(self.pair_standalone)
-        lay_solo.addWidget(self.opt_fika_standalone)
         lay_solo.addWidget(self.fika_standalone)
         lay_solo.addWidget(self.server_standalone)
-        lay_solo.addWidget(self.headless_standalone)
-        lay_solo.addWidget(self.manager_standalone)
-        lay_solo.addWidget(self.headless_dir_standalone)
         lay_solo.addWidget(self.pair_standalone)
         self.fika_subpages.addWidget(p_solo)
 
@@ -1521,25 +1491,15 @@ class MainWindow(QMainWindow):
             self.s_solo,
             self.s_host, self.fika_host,
             self.s_client, self.fika_client,
-            self.server_standalone, self.headless_standalone,
+            self.server_standalone,
             self.server_host, self.headless_host,
-            self.manager_standalone, self.manager_host,
+            self.manager_host,
         ):
             card.path_changed.connect(self._update_resolved_labels)
-        for cb in (
-            self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone"),
-            self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone"),
-        ):
-            if cb:
-                cb.toggled.connect(self._update_sidebar_versions)
         for key, checkbox in self.existing_checkboxes.items():
             if checkbox:
                 checkbox.toggled.connect(lambda checked, k=key: self._on_existing_mode_toggled(k, checked))
-        local_headless_cb = self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone")
         headless_host_cb = self.opt_host.findChild(QCheckBox, "headless_host")
-        if local_headless_cb:
-            local_headless_cb.toggled.connect(self.headless_dir_standalone.setVisible)
-            self.headless_dir_standalone.setVisible(local_headless_cb.isChecked())
         if headless_host_cb:
             headless_host_cb.toggled.connect(self.headless_dir_host.setVisible)
             self.headless_dir_host.setVisible(headless_host_cb.isChecked())
@@ -1656,14 +1616,14 @@ class MainWindow(QMainWindow):
             opt = self.opt_solo if solo else self.opt_standalone
             cfg.start_server_after = opt.findChild(QCheckBox, "start_server_solo" if solo else "start_server_standalone").isChecked()
             cfg.overwrite = opt.findChild(QCheckBox, "overwrite_solo" if solo else "overwrite_standalone").isChecked()
-            cfg.fika_local = solo or self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked()
-            cfg.local_headless = self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone").isChecked()
-            cfg.headless_dir = self.headless_dir_standalone.value() if cfg.local_headless else None
+            cfg.fika_local = solo
+            cfg.local_headless = False
+            cfg.headless = False
+            cfg.headless_dir = None
             if solo:
                 cfg.fika_plug = self.fika_standalone.value()
                 cfg.fika_server = self.server_standalone.value()
-                cfg.fika_headless = self.headless_standalone.value()
-                cfg.fika_manager = self.manager_standalone.value()
+                cfg.fika_headless = cfg.fika_manager = None
             else:
                 cfg.fika_plug = cfg.fika_server = cfg.fika_headless = cfg.fika_manager = None
         elif mode == Mode.FIKA_HOST:
@@ -1849,18 +1809,16 @@ class MainWindow(QMainWindow):
             "all": {
                 "plugin": ("fika_host", "fika_standalone", "fika_client"),
                 "server": ("server_host", "server_standalone"),
-                "headless": ("headless_host", "headless_standalone"),
-                "manager": ("manager_host", "manager_standalone"),
+                "headless": ("headless_host",),
+                "manager": ("manager_host",),
             },
             "fika_host": {"plugin": "fika_host", "server": "server_host", "headless": "headless_host", "manager": "manager_host"},
-            "fika_standalone": {"plugin": "fika_standalone", "server": "server_standalone", "headless": "headless_standalone", "manager": "manager_standalone"},
+            "fika_standalone": {"plugin": "fika_standalone", "server": "server_standalone"},
             "fika_client": {"plugin": "fika_client"},
             "server_host": {"server": "server_host"},
             "server_standalone": {"server": "server_standalone"},
             "headless_host": {"headless": "headless_host", "manager": "manager_host"},
-            "headless_standalone": {"headless": "headless_standalone", "manager": "manager_standalone"},
             "manager_host": {"manager": "manager_host"},
-            "manager_standalone": {"manager": "manager_standalone"},
         }.get(key, {})
         for comp, path in paths.items():
             target = fields.get(comp)
@@ -1962,9 +1920,6 @@ class MainWindow(QMainWindow):
             "t_solo": self.t_solo.text(),
             "fika_standalone": self.fika_standalone.text(),
             "server_standalone": self.server_standalone.text(),
-            "headless_standalone": self.headless_standalone.text(),
-            "manager_standalone": self.manager_standalone.text(),
-            "headless_dir_standalone": self.headless_dir_standalone.text(),
             "c_host": self.c_host.text(),
             "s_host": self.s_host.text(),
             "t_host": self.t_host.text(),
@@ -1989,8 +1944,6 @@ class MainWindow(QMainWindow):
             "start_server_standalone": self.opt_standalone.findChild(QCheckBox, "start_server_standalone").isChecked(),
             "start_server_solo": self.opt_solo.findChild(QCheckBox, "start_server_solo").isChecked(),
             "overwrite_solo": self.opt_solo.findChild(QCheckBox, "overwrite_solo").isChecked(),
-            "fika_local_standalone": self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone").isChecked(),
-            "local_headless_standalone": self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone").isChecked(),
             "existing_standalone": self._using_existing_install("standalone"),
             "existing_solo": self._using_existing_install("solo"),
             "existing_host": self._using_existing_install("host"),
@@ -2006,8 +1959,7 @@ class MainWindow(QMainWindow):
             "c_standalone", "s_standalone", "t_standalone",
             "c_solo", "s_solo", "t_solo",
             "fika_standalone",
-            "server_standalone", "headless_standalone",
-            "manager_standalone", "headless_dir_standalone",
+            "server_standalone",
             "c_host", "s_host", "t_host", "fika_host",
             "server_host", "headless_host",
             "manager_host", "headless_dir_host",
@@ -2032,8 +1984,6 @@ class MainWindow(QMainWindow):
             ("start_server_standalone", self.opt_standalone.findChild(QCheckBox, "start_server_standalone")),
             ("start_server_solo", self.opt_solo.findChild(QCheckBox, "start_server_solo")),
             ("overwrite_solo", self.opt_solo.findChild(QCheckBox, "overwrite_solo")),
-            ("fika_local_standalone", self.opt_fika_standalone.findChild(QCheckBox, "fika_local_standalone")),
-            ("local_headless_standalone", self.opt_fika_standalone.findChild(QCheckBox, "local_headless_standalone")),
             ("existing_standalone", self.existing_checkboxes["standalone"]),
             ("existing_solo", self.existing_checkboxes["solo"]),
             ("existing_host", self.existing_checkboxes["host"]),
