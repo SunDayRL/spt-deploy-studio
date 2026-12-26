@@ -43,7 +43,7 @@ from spt_deploy_studio.core.environment import (
     find_7zip,
     free_space_gb,
     is_ascii_path,
-    is_valid_ipv4,
+    is_valid_server_ip,
 )
 from spt_deploy_studio.core.fika_packages import (
     check_pair_compatibility,
@@ -204,8 +204,8 @@ class Deployer:
         if cfg.reconfigure_only:
             if not target or not target.is_dir():
                 raise ValueError("请选择已部署的游戏目录")
-            if cfg.mode == Mode.FIKA_HOST and not is_valid_ipv4(cfg.lan_ip):
-                raise ValueError("请输入有效的局域网 IPv4 地址")
+            if cfg.mode == Mode.FIKA_HOST and not is_valid_server_ip(cfg.lan_ip):
+                raise ValueError("请输入有效的服务端 IPv4 地址（默认 127.0.0.1）")
             self._log(f"仅重配模式：目标目录 {target}")
             self._end(0)
             return
@@ -274,8 +274,8 @@ class Deployer:
                 self._log(f"解压引擎：{self.sevenzip or 'Python zipfile / py7zr'}")
 
         if cfg.mode == Mode.FIKA_HOST:
-            if not is_valid_ipv4(cfg.lan_ip):
-                raise ValueError("请输入有效的服务端 IPv4 地址（如 192.168.1.45）")
+            if not is_valid_server_ip(cfg.lan_ip):
+                raise ValueError("请输入有效的服务端 IPv4 地址（默认 127.0.0.1，或如 192.168.1.45）")
             if not (1 <= cfg.port <= 65535):
                 raise ValueError("端口必须在 1~65535 之间")
 
@@ -518,13 +518,7 @@ class Deployer:
         绝不把运行工具机器的客户端本机 IP 写进服务端配置。
         """
         ip = effective_backend_ip(root, self.config.lan_ip)
-        if is_valid_ipv4(ip):
-            return ip
-        # 单机本地 Headless 未填服务端 IP 时，以本机局域网 IP 作为服务端 IP
-        from spt_deploy_studio.core.environment import detect_local_ipv4
-
-        local_ips = [x for x in detect_local_ipv4() if is_valid_ipv4(x)]
-        return local_ips[0] if local_ips else "127.0.0.1"
+        return ip if is_valid_server_ip(ip) else "127.0.0.1"
 
     def _step_firewall(self) -> None:
         idx = 6

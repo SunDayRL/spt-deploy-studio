@@ -113,6 +113,15 @@ def is_valid_ipv4(value: str) -> bool:
     return not (addr.is_loopback or addr.is_unspecified or addr.is_multicast)
 
 
+def is_valid_server_ip(value: str) -> bool:
+    """服务端 IP 允许 127.0.0.1 与 0.0.0.0（默认本地/全网卡），拒绝组播与非法地址。"""
+    try:
+        addr = ipaddress.IPv4Address(value.strip())
+    except ValueError:
+        return False
+    return not addr.is_multicast
+
+
 def is_ascii_path(path: Path | str) -> bool:
     """SPT 社区明确要求路径不能含中文/非 ASCII 字符。"""
     return all(ord(ch) < 128 for ch in str(path))

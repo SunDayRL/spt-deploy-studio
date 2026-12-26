@@ -1099,18 +1099,20 @@ class MainWindow(QMainWindow):
         ip_row = QHBoxLayout(ip_card)
         ip_row.setContentsMargins(16, 12, 16, 12)
         ip_row.setSpacing(12)
-        ip_label = QLabel("本机局域网 IP")
+        ip_label = QLabel("服务端 IP")
         ip_label.setObjectName("fieldLabel")
         ip_label.setToolTip(TOOLTIP_RECONF_HOST)
         self.ip_host = QComboBox()
         self.ip_host.setEditable(True)
         self.ip_host.setMinimumWidth(180)
+        self.ip_host.addItems(("127.0.0.1", "0.0.0.0"))
+        self.ip_host.setEditText("127.0.0.1")
         port_label = QLabel("端口")
         port_label.setObjectName("fieldLabel")
         self.port_host = QSpinBox()
         self.port_host.setRange(1, 65535)
         self.port_host.setValue(DEFAULT_PORT)
-        self.ip_hint = QLabel("自动检测；建议路由器绑定静态 IP")
+        self.ip_hint = QLabel("默认 127.0.0.1；Headless 无法识别时填服务端局域网 IP（建议绑定静态 IP）")
         self.ip_hint.setObjectName("hint")
         self.ip_hint.setWordWrap(True)
         self.ip_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1247,17 +1249,11 @@ class MainWindow(QMainWindow):
         r_row = QHBoxLayout(remote_card)
         r_row.setContentsMargins(16, 12, 16, 12)
         r_row.setSpacing(12)
-        r_port_label = QLabel("端口")
-        r_port_label.setObjectName("fieldLabel")
-        self.port_client = QSpinBox()
-        self.port_client.setRange(1, 65535)
-        self.port_client.setValue(DEFAULT_PORT)
-        r_hint = QLabel("客户端无需设置 IP，只需启动 SPT.Launcher.exe（与 PC A 同版本 Fika.Core.dll）")
+        r_hint = QLabel("客户端无需设置 IP 与端口：启动 SPT.Launcher.exe 后点「添加服务器」，"
+                        "填入服务端 IP:端口（如 192.168.1.45:6969）即可；只需与主机 Fika.Core.dll 版本一致")
         r_hint.setObjectName("hint")
         r_hint.setWordWrap(True)
         r_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        r_row.addWidget(r_port_label)
-        r_row.addWidget(self.port_client)
         r_row.addWidget(r_hint, 1)
         lay.addWidget(remote_card)
 
@@ -1343,49 +1339,20 @@ class MainWindow(QMainWindow):
         guide.setWordWrap(True)
         lay.addWidget(guide)
 
-        ip_chips_card = QFrame()
-        ip_chips_card.setObjectName("card")
-        chips_row = QHBoxLayout(ip_chips_card)
-        chips_row.setContentsMargins(16, 10, 16, 10)
-        chips_row.setSpacing(8)
-        chips_label = QLabel("检测到的本机 IPv4：")
-        chips_label.setObjectName("fieldLabel")
-        chips_row.addWidget(chips_label)
-        self.ip_chips_layout = QHBoxLayout()
-        self.ip_chips_layout.setSpacing(8)
-        chips_row.addLayout(self.ip_chips_layout, 1)
-        lay.addWidget(ip_chips_card)
-
         fix_card = QFrame()
         fix_card.setObjectName("card")
         fix_layout = QVBoxLayout(fix_card)
         fix_layout.setContentsMargins(16, 12, 16, 12)
         fix_layout.setSpacing(10)
         self.reconf_target = FieldCard("已部署的游戏目录", "选具体版本目录，如 E:\\EFT\\1.3.5.1.48982", kind="dir", placeholder="如 E:\\EFT\\1.3.5.1.48982")
-        role_row = QHBoxLayout()
-        role_row.setSpacing(10)
-        self.reconf_role_group = QButtonGroup(self)
-        self.reconf_role_group.setExclusive(True)
-        self.reconf_host_btn = QPushButton("我是服务端 PC A（填服务端 IP）")
-        self.reconf_client_btn = QPushButton("我是客户端 PC B（填 PC A 的 IP）")
-        self.reconf_host_btn.setToolTip(TOOLTIP_RECONF_HOST)
-        self.reconf_client_btn.setToolTip(TOOLTIP_RECONF_CLIENT)
-        for rb in (self.reconf_host_btn, self.reconf_client_btn):
-            rb.setObjectName("segBtn")
-            rb.setCheckable(True)
-            rb.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.reconf_role_group.addButton(rb)
-            role_row.addWidget(rb)
-        self.reconf_host_btn.setChecked(True)
-        role_row.addStretch(1)
         fix_layout.addWidget(self.reconf_target)
-        fix_layout.addLayout(role_row)
         row = QHBoxLayout()
         row.setSpacing(10)
         self.reconf_ip_label = QLabel("服务端 IP")
         self.reconf_ip_label.setObjectName("fieldLabel")
         self.reconf_ip = QLineEdit()
-        self.reconf_ip.setPlaceholderText("如 192.168.1.45")
+        self.reconf_ip.setPlaceholderText("默认 127.0.0.1，或填服务端 IP 如 192.168.1.45")
+        self.reconf_ip.setText("127.0.0.1")
         self.reconf_ip.setMinimumWidth(180)
         self.reconf_port = QSpinBox()
         self.reconf_port.setRange(1, 65535)
@@ -1435,7 +1402,6 @@ class MainWindow(QMainWindow):
         self.titlebar.close_clicked.connect(self.close)
         self.sidebar.nav_group.idClicked.connect(self._on_nav_id_clicked)
         self.fika_role_group.idClicked.connect(self._on_fika_role_changed)
-        self.reconf_role_group.idClicked.connect(self._on_reconf_role_changed)
         self.start_btn.clicked.connect(self._on_start)
         self.cancel_btn.clicked.connect(self._on_cancel)
         self.reconf_btn.clicked.connect(self._on_reconfigure)
@@ -1495,23 +1461,6 @@ class MainWindow(QMainWindow):
         self.fika_subpages.setCurrentIndex(0 if self.role_host_btn.isChecked() else 1)
         self._update_sidebar_versions()
 
-    def _on_reconf_role_changed(self, _id: int) -> None:
-        host = self.reconf_host_btn.isChecked()
-        self.reconf_ip_label.setText("服务端 IP")
-        self.reconf_ip.setPlaceholderText("如 192.168.1.45（本机）" if host else "如 192.168.1.45（服务器主机）")
-        ips = environment_summary()["local_ips"]
-        if host and ips and not self.reconf_ip.text().strip():
-            self.reconf_ip.setText(str(ips[0]))
-        elif not host and self.reconf_ip.text().strip() in ips:
-            self.reconf_ip.clear()
-
-    def _use_detected_ip(self, ip: str) -> None:
-        self.reconf_ip.setText(ip)
-        clipboard = QApplication.clipboard()
-        if clipboard:
-            clipboard.setText(ip)
-        self.log_console.append(f"已填入并复制服务端 IP：{ip}", "ok")
-
     def _refresh_action_controls(self) -> None:
         """部署页显示进度/步骤；Mod 清单与环境页释放空间，不显示部署控件。"""
         index = self.pages.currentIndex()
@@ -1548,33 +1497,6 @@ class MainWindow(QMainWindow):
         self._set_env_status("dotnet_core", "✓ 已安装 .NET 10.0.X" if core_ok else "✗ 未安装，请点右侧下载", core_ok)
         self._set_env_status("dotnet_asp", "✓ 已安装 ASP.NET Core 10.0.X" if asp_ok else "✗ 未安装，请点右侧下载", asp_ok)
 
-        ips = [str(x) for x in info["local_ips"]]
-        for i in reversed(range(self.ip_chips_layout.count())):
-            item = self.ip_chips_layout.takeAt(i)
-            if item.widget():
-                item.widget().deleteLater()
-        for ip in ips:
-            btn = QPushButton(ip)
-            btn.setObjectName("secondary")
-            btn.setToolTip("点击填入下方 IP 并复制到剪贴板")
-            btn.clicked.connect(lambda _checked=False, value=ip: self._use_detected_ip(value))
-            self.ip_chips_layout.addWidget(btn)
-        if not ips:
-            hint = QLabel("未检测到局域网 IP，请检查网络连接")
-            hint.setObjectName("hint")
-            self.ip_chips_layout.addWidget(hint)
-
-        current_host = self.ip_host.currentText()
-        self.ip_host.clear()
-        for ip in ips:
-            self.ip_host.addItem(ip)
-        if current_host in ips:
-            self.ip_host.setEditText(current_host)
-        elif self.ip_host.count() == 0:
-            self.ip_host.setEditText("192.168.1.45")
-        if self.reconf_host_btn.isChecked() and ips and not self.reconf_ip.text().strip():
-            self.reconf_ip.setText(ips[0])
-
     def _set_env_status(self, key: str, text: str, ok: bool) -> None:
         lbl = self.env_labels[key]
         lbl.setText(text)
@@ -1596,7 +1518,7 @@ class MainWindow(QMainWindow):
         else:
             mode = Mode.STANDALONE
         if reconfigure:
-            mode = Mode.FIKA_HOST if self.reconf_host_btn.isChecked() else Mode.FIKA_CLIENT
+            mode = Mode.FIKA_HOST
             return DeployConfig(
                 mode=mode,
                 target_dir=self.reconf_target.value(),
@@ -1644,7 +1566,6 @@ class MainWindow(QMainWindow):
                 cfg.client_archive = self.c_client.value()
                 cfg.server_archive = self.s_client.value()
             cfg.target_dir = self.t_client.value()
-            cfg.port = self.port_client.value()
             cfg.fika_plug = self.fika_client.value()
         return cfg
 
@@ -1932,7 +1853,6 @@ class MainWindow(QMainWindow):
             "c_client": self.c_client.text(),
             "s_client": self.s_client.text(),
             "t_client": self.t_client.text(),
-            "port_client": self.port_client.value(),
             "fika_client": self.fika_client.text(),
             "reconf_target": self.reconf_target.text(),
             "reconf_ip": self.reconf_ip.text(),
@@ -1947,7 +1867,6 @@ class MainWindow(QMainWindow):
             "existing_host": self._using_existing_install("host"),
             "existing_client": self._using_existing_install("client"),
             "fika_role": 0 if self.role_host_btn.isChecked() else 1,
-            "reconf_role": 0 if self.reconf_host_btn.isChecked() else 1,
         }
         for key, value in pairs.items():
             s.setValue(key, value)
@@ -1972,7 +1891,7 @@ class MainWindow(QMainWindow):
             value = s.value(key)
             if isinstance(value, str):
                 getattr(self, key).setText(value)
-        for key in ("port_host", "port_client", "reconf_port"):
+        for key in ("port_host", "reconf_port"):
             value = s.value(key)
             if value is not None:
                 getattr(self, key).setValue(int(value))
@@ -2001,10 +1920,6 @@ class MainWindow(QMainWindow):
         if role is not None and int(role) in (0, 1):
             (self.role_host_btn if int(role) == 0 else self.role_client_btn).setChecked(True)
             self._on_fika_role_changed(int(role))
-        reconf_role = s.value("reconf_role")
-        if reconf_role is not None and int(reconf_role) in (0, 1):
-            (self.reconf_host_btn if int(reconf_role) == 0 else self.reconf_client_btn).setChecked(True)
-            self._on_reconf_role_changed(int(reconf_role))
         self._update_resolved_labels()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]

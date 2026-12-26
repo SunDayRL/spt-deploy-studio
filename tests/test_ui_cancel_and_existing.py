@@ -313,7 +313,7 @@ def test_fika_role_buttons_have_beginner_tooltips_without_changing_labels(
         assert "不用来玩游戏" in host_tip
         assert "SPT.Launcher.exe" in client_tip and "不用管 SPT.Server.exe" in client_tip
         assert "Use Headless Host" in client_tip
-        assert window.reconf_host_btn.toolTip()
-        assert window.reconf_client_btn.toolTip()
+        assert window.ip_host.currentText() == "127.0.0.1"
+        assert not hasattr(window, "port_client")
     finally:
         window.close()
