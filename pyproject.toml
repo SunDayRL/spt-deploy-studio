@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "SPT / SPTushonka 离线版与 Fika 局域网一键部署工具（PyQt6）"
 authors = ["SPT Deploy Studio <dev@example.com>"]
 readme = "README.md"
-packages = [{ include = "spt_deploy_studio" }]
+packages = [{ include = "spt_deploy_studio" }, { include = "scripts" }]
 
 [tool.poetry.dependencies]
 python = ">=3.11,<3.16"

@@ -36,7 +36,7 @@ jobs:
         run: poetry run pytest tests -q
 
       - name: Build single-file exe
-        run: poetry run build-exe
+        run: poetry run python scripts/build_exe.py
 
       - name: Rename exe with tag
         shell: pwsh
