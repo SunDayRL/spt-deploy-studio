@@ -90,6 +90,17 @@ poetry run pyinstaller SPTDeployStudio.spec --noconfirm
 >
 > 已支持：`--onefile`（单文件）、`--windowed`（无控制台窗口）、自定义图标 `assets/icon.ico`。
 
+### 通过 GitHub 自动发行 exe（推荐）
+
+仓库已配置 `.github/workflows/release.yml`：在 GitHub 上打一个 `v*` 格式的 tag（例如 `v1.0.1`），Actions 会自动在 Windows 环境安装 Python 3.12 + Poetry、跑全量测试、执行 `poetry run build-exe`，并把 `SPTDeployStudio-v1.0.1.exe` 作为附件发布到对应 GitHub Release，无需本地安装 Python 或 PyInstaller。
+
+```powershell
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+也可以在仓库 Actions 页面手动触发 `Release exe`（`workflow_dispatch`），此时只构建并上传 Actions 产物，不会创建 Release。
+
 ## 重要约定（来自社区安装帖）
 
 1. 部署路径必须为**纯英文 / ASCII**，不要包含中文；
